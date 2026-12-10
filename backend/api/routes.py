@@ -1,0 +1,538 @@
+"""FastAPI REST & SSE endpoints implementing docs/API_SPEC.md."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from datetime import date, datetime, timedelta, timezone
+from typing import Any, AsyncGenerator, Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import StreamingResponse
+from sqlalchemy import desc, func, select, text, update
+from sqlalchemy.orm import Session
+
+from backend.api.schemas import (
+    AdminSyncResponse,
+    AlertReadAllResponse,
+    AlertReadResponse,
+    AlertsResponse,
+    DailyReportResponse,
+    DispositionPerformanceResponse,
+    DispositionsResponse,
+    HealthResponse,
+    PredictionsResponse,
+    RealtimeQuotesResponse,
+)
+from backend.db.database import get_db
+from backend.db.models import Alert, AttentionHistory, DailyQuote, DispositionHistory
+from backend.engine.alerts_engine import _alert_to_dict, count_business_days, evaluate_all_alerts
+from backend.engine.indicators import update_quote_indicators
+from backend.engine.stats_engine import compute_disposition_performance
+from backend.engine.tingpai import evaluate_predictions, is_taiwan_market_open
+
+TZ_TAIPEI = timezone(timedelta(hours=8))
+
+router = APIRouter(prefix="/api")
+
+
+def _taipei_now_iso() -> str:
+    return datetime.now(TZ_TAIPEI).isoformat(timespec="seconds")
+
+
+def _fetch_realtime_map(db: Session, stock_ids: list[str]) -> dict[str, dict[str, Any]]:
+    """Fetch realtime quotes via crawler if available, falling back to latest DailyQuote."""
+    result: dict[str, dict[str, Any]] = {}
+    if not stock_ids:
+        return result
+
+    # Try optional crawler realtime module
+    try:
+        from backend.crawler import realtime as rt_mod  # type: ignore
+
+        fetcher = getattr(rt_mod, "fetch_realtime_quotes", None) or getattr(rt_mod, "get_realtime_quotes", None)
+        if callable(fetcher):
+            fetched = fetcher(stock_ids)
+            if isinstance(fetched, dict):
+                for sid, q in fetched.items():
+                    if isinstance(q, dict) and q.get("price"):
+                        result[sid] = q
+            elif isinstance(fetched, list):
+                for q in fetched:
+                    if isinstance(q, dict) and q.get("stock_id") and q.get("price"):
+                        result[q["stock_id"]] = q
+    except Exception:
+        pass
+
+    # Fallback to latest DailyQuote for any missing stock_ids
+    missing = [sid for sid in stock_ids if sid not in result]
+    if missing:
+        for sid in missing:
+            latest_q = db.scalar(
+                select(DailyQuote)
+                .where(DailyQuote.stock_id == sid)
+                .order_by(desc(DailyQuote.trade_date))
+                .limit(1)
+            )
+            if latest_q:
+                result[sid] = {
+                    "price": float(latest_q.close),
+                    "change_pct": float(latest_q.change_pct or 0.0),
+                    "volume_lots": int(latest_q.volume_lots or 0),
+                    "est_volume_lots": int(latest_q.volume_lots or 0),
+                }
+    return result
+
+
+# 1. GET /api/predictions
+@router.get("/predictions", response_model=PredictionsResponse)
+def get_predictions(
+    market: str = Query("ALL"),
+    rule_type: str = Query("ALL"),
+    search: str = Query(""),
+    sort_by: str = Query("days_asc"),
+    show_all: bool = Query(False),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    return evaluate_predictions(
+        db=db,
+        market=market,
+        rule_type=rule_type,
+        search=search,
+        sort_by=sort_by,
+        show_all=show_all,
+    )
+
+
+# 2. GET /api/dispositions
+@router.get("/dispositions", response_model=DispositionsResponse)
+def get_dispositions(
+    market: str = Query("ALL"),
+    interval: str = Query("ALL"),
+    offense_type: str = Query("ALL"),
+    total_days: str = Query("ALL"),
+    sort_by: str = Query("cumulative_return_asc"),
+    search: str = Query(""),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    latest_quote_date = db.scalar(select(DailyQuote.trade_date).order_by(desc(DailyQuote.trade_date)).limit(1))
+    data_date = latest_quote_date or datetime.now(TZ_TAIPEI).date()
+
+    stmt = select(DispositionHistory).where(DispositionHistory.is_active.is_(True))
+    if market != "ALL":
+        stmt = stmt.where(DispositionHistory.market == market)
+    if interval != "ALL" and interval.isdigit():
+        stmt = stmt.where(DispositionHistory.matching_interval_min == int(interval))
+    if offense_type != "ALL":
+        stmt = stmt.where(DispositionHistory.offense_type == offense_type)
+    if total_days != "ALL" and total_days.isdigit():
+        stmt = stmt.where(DispositionHistory.total_days == int(total_days))
+
+    disps = list(db.scalars(stmt).all())
+    search_lower = search.strip().lower()
+    rt_map: dict[str, dict[str, Any]] = {}
+    if disps and is_taiwan_market_open():
+        try:
+            from backend.crawler.realtime import fetch_realtime_quotes
+
+            rt_quotes = fetch_realtime_quotes(
+                [d.stock_id for d in disps],
+                {d.stock_id: d.market for d in disps},
+            )
+            rt_map = {q["stock_id"]: q for q in rt_quotes}
+        except Exception:
+            rt_map = {}
+
+    items: list[dict[str, Any]] = []
+
+    for d in disps:
+        if search_lower and search_lower not in d.stock_id.lower() and search_lower not in d.stock_name.lower():
+            continue
+
+        latest_q = db.scalar(
+            select(DailyQuote)
+            .where(DailyQuote.stock_id == d.stock_id)
+            .order_by(desc(DailyQuote.trade_date))
+            .limit(1)
+        )
+        rt_q = rt_map.get(d.stock_id)
+        base_price = float(d.base_close_price or (latest_q.prev_close if latest_q else None) or (latest_q.close if latest_q else 0.0))
+        current_price = float(rt_q["price"] if rt_q and rt_q.get("price") is not None else (latest_q.close if latest_q else base_price))
+        daily_change_pct = float(rt_q["change_pct"] if rt_q and rt_q.get("change_pct") is not None else (latest_q.change_pct or 0.0 if latest_q else 0.0))
+        volume_lots = int(rt_q["volume_lots"] if rt_q and rt_q.get("volume_lots") is not None else (latest_q.volume_lots or 0 if latest_q else 0))
+        cum_ret = round(((current_price - base_price) / base_price) * 100.0, 2) if base_price > 0 else 0.0
+        today_tw = datetime.now(TZ_TAIPEI).date()
+        if today_tw >= d.end_date:
+            elapsed_days = d.total_days
+        elif today_tw < d.start_date:
+            elapsed_days = 1
+        else:
+            inclusive_days = sum(
+                1
+                for i in range((today_tw - d.start_date).days + 1)
+                if (d.start_date + timedelta(days=i)).weekday() < 5
+            )
+            elapsed_days = max(1, min(d.total_days, inclusive_days))
+        remaining_days = max(1, d.total_days - elapsed_days + 1)
+
+        items.append(
+            {
+                "stock_id": d.stock_id,
+                "stock_name": d.stock_name,
+                "market": d.market,
+                "matching_interval_min": d.matching_interval_min,
+                "offense_type": d.offense_type,
+                "start_date": d.start_date.isoformat(),
+                "end_date": d.end_date.isoformat(),
+                "total_days": d.total_days,
+                "remaining_days": remaining_days,
+                "elapsed_days": elapsed_days,
+                "current_price": round(current_price, 2),
+                "daily_change_pct": round(daily_change_pct, 2),
+                "base_close_price": round(base_price, 2),
+                "cumulative_return_pct": cum_ret,
+                "is_prodigal_zone": cum_ret <= -10.0,
+                "ma20_slope": float(latest_q.ma20_slope) if latest_q and latest_q.ma20_slope is not None else None,
+                "bb_position": float(latest_q.bb_position) if latest_q and latest_q.bb_position is not None else None,
+                "volume_lots": volume_lots,
+                "turnover_rate": float(latest_q.turnover_rate or 0.0) if latest_q else 0.0,
+                "reason": d.reason,
+                "updated_at": _taipei_now_iso(),
+            }
+        )
+
+    if sort_by == "cumulative_return_desc":
+        items.sort(key=lambda x: x["cumulative_return_pct"], reverse=True)
+    elif sort_by == "remaining_days_asc":
+        items.sort(key=lambda x: x["remaining_days"])
+    elif sort_by == "remaining_days_desc":
+        items.sort(key=lambda x: x["elapsed_days"])
+    elif sort_by == "volume_desc":
+        items.sort(key=lambda x: x.get("volume_lots") or 0, reverse=True)
+    else:  # cumulative_return_asc
+        items.sort(key=lambda x: x["cumulative_return_pct"])
+
+    return {
+        "data_date": data_date.isoformat(),
+        "total": len(items),
+        "items": items,
+    }
+
+
+# 3. GET /api/daily-report
+@router.get("/daily-report", response_model=DailyReportResponse)
+def get_daily_report(
+    date_str: Optional[str] = Query(None, alias="date"),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    if date_str:
+        try:
+            report_date = date.fromisoformat(date_str)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Invalid date format, expected YYYY-MM-DD") from exc
+    else:
+        latest_att = db.scalar(select(AttentionHistory.announce_date).order_by(desc(AttentionHistory.announce_date)).limit(1))
+        latest_q = db.scalar(select(DailyQuote.trade_date).order_by(desc(DailyQuote.trade_date)).limit(1))
+        report_date = latest_att or latest_q or datetime.now(TZ_TAIPEI).date()
+
+    # 1. New dispositions announced on report_date
+    new_disps = list(
+        db.scalars(
+            select(DispositionHistory)
+            .where(DispositionHistory.announce_date == report_date)
+            .order_by(DispositionHistory.stock_id.asc())
+        ).all()
+    )
+    new_dispositions_list = [
+        {
+            "stock_id": d.stock_id,
+            "stock_name": d.stock_name,
+            "market": d.market,
+            "matching_interval_min": d.matching_interval_min,
+            "offense_type": d.offense_type,
+            "start_date": d.start_date.isoformat(),
+            "end_date": d.end_date.isoformat(),
+            "base_close_price": d.base_close_price,
+            "reason": d.reason,
+        }
+        for d in new_disps
+    ]
+
+    # 2. Upcoming releases (remaining_days <= 2)
+    active_disps = list(db.scalars(select(DispositionHistory).where(DispositionHistory.is_active.is_(True))).all())
+    upcoming_releases_list: list[dict[str, Any]] = []
+    for d in active_disps:
+        rem = count_business_days(report_date, d.end_date)
+        if 0 < rem <= 2:
+            latest_q = db.scalar(
+                select(DailyQuote)
+                .where(DailyQuote.stock_id == d.stock_id)
+                .order_by(desc(DailyQuote.trade_date))
+                .limit(1)
+            )
+            base_p = float(d.base_close_price or (latest_q.close if latest_q else 0.0))
+            curr_p = float(latest_q.close if latest_q else base_p)
+            cum_ret = round(((curr_p - base_p) / base_p) * 100.0, 2) if base_p > 0 else 0.0
+            upcoming_releases_list.append(
+                {
+                    "stock_id": d.stock_id,
+                    "stock_name": d.stock_name,
+                    "market": d.market,
+                    "matching_interval_min": d.matching_interval_min,
+                    "end_date": d.end_date.isoformat(),
+                    "remaining_days": rem,
+                    "cumulative_return_pct": cum_ret,
+                    "current_price": round(curr_p, 2),
+                }
+            )
+    upcoming_releases_list.sort(key=lambda x: x["remaining_days"])
+
+    # 3. New attentions on report_date
+    attentions = list(
+        db.scalars(
+            select(AttentionHistory)
+            .where(AttentionHistory.announce_date == report_date)
+            .order_by(desc(AttentionHistory.consecutive_days), AttentionHistory.stock_id.asc())
+        ).all()
+    )
+    new_attentions_list = [
+        {
+            "stock_id": a.stock_id,
+            "stock_name": a.stock_name,
+            "market": a.market,
+            "clause": a.clause,
+            "consecutive_days": a.consecutive_days,
+            "close_price": a.close_price,
+            "change_pct": a.change_pct,
+            "turnover_rate": a.turnover_rate,
+            "reason": a.reason,
+        }
+        for a in attentions
+    ]
+
+    # 4. Triggered alerts on report_date
+    alerts = list(
+        db.scalars(
+            select(Alert)
+            .where(Alert.trigger_date == report_date)
+            .order_by(desc(Alert.triggered_at))
+        ).all()
+    )
+    triggered_alerts_list = [
+        {
+            "id": a.id,
+            "stock_id": a.stock_id,
+            "stock_name": a.stock_name,
+            "alert_type": a.alert_type,
+            "title": a.title,
+            "message": a.message,
+            "triggered_at": (
+                a.triggered_at.replace(tzinfo=TZ_TAIPEI) if a.triggered_at.tzinfo is None else a.triggered_at
+            )
+            .astimezone(TZ_TAIPEI)
+            .isoformat(timespec="seconds"),
+        }
+        for a in alerts
+    ]
+
+    return {
+        "report_date": report_date.isoformat(),
+        "summary": {
+            "new_dispositions_count": len(new_dispositions_list),
+            "upcoming_releases_count": len(upcoming_releases_list),
+            "new_attentions_count": len(new_attentions_list),
+            "triggered_alerts_count": len(triggered_alerts_list),
+        },
+        "new_dispositions": new_dispositions_list,
+        "upcoming_releases": upcoming_releases_list,
+        "new_attentions": new_attentions_list,
+        "triggered_alerts_summary": triggered_alerts_list,
+    }
+
+
+# 4. GET /api/stats/disposition-performance
+@router.get("/stats/disposition-performance", response_model=DispositionPerformanceResponse)
+def get_disposition_performance(
+    market: str = Query("ALL"),
+    interval: str = Query("ALL"),
+    offense_type: str = Query("ALL"),
+    total_days: str = Query("ALL"),
+    lookback_days: int = Query(60, ge=1, le=3650),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    return compute_disposition_performance(
+        db=db,
+        market=market,
+        interval=interval,
+        offense_type=offense_type,
+        total_days=total_days,
+        lookback_days=lookback_days,
+    )
+
+
+# 5. GET /api/alerts
+@router.get("/alerts", response_model=AlertsResponse)
+def get_alerts(
+    unread_only: bool = Query(False),
+    limit: int = Query(50, ge=1, le=200),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    unread_count = db.scalar(select(func.count(Alert.id)).where(Alert.is_read.is_(False))) or 0
+    stmt = select(Alert)
+    if unread_only:
+        stmt = stmt.where(Alert.is_read.is_(False))
+    stmt = stmt.order_by(desc(Alert.triggered_at), desc(Alert.id)).limit(limit)
+    rows = list(db.scalars(stmt).all())
+    return {
+        "unread_count": int(unread_count),
+        "items": [_alert_to_dict(a) for a in rows],
+    }
+
+
+# 6. POST /api/alerts/{id}/read
+@router.post("/alerts/{alert_id}/read", response_model=AlertReadResponse)
+def mark_alert_read(alert_id: int, db: Session = Depends(get_db)) -> dict[str, Any]:
+    alert = db.get(Alert, alert_id)
+    if alert is None:
+        raise HTTPException(status_code=404, detail=f"Alert {alert_id} not found")
+    if not alert.is_read:
+        alert.is_read = True
+        db.commit()
+    unread_count = db.scalar(select(func.count(Alert.id)).where(Alert.is_read.is_(False))) or 0
+    return {
+        "id": alert.id,
+        "is_read": True,
+        "unread_count": int(unread_count),
+    }
+
+
+# 7. POST /api/alerts/read-all
+@router.post("/alerts/read-all", response_model=AlertReadAllResponse)
+def mark_all_alerts_read(db: Session = Depends(get_db)) -> dict[str, Any]:
+    res = db.execute(update(Alert).where(Alert.is_read.is_(False)).values(is_read=True))
+    db.commit()
+    return {
+        "updated": int(res.rowcount or 0),
+        "unread_count": 0,
+    }
+
+
+def _build_realtime_payload(db: Session, stock_ids_param: Optional[str]) -> dict[str, Any]:
+    if stock_ids_param:
+        target_ids = [s.strip() for s in stock_ids_param.split(",") if s.strip()]
+    else:
+        preds_initial = evaluate_predictions(db)
+        pred_ids = [item["stock_id"] for item in preds_initial.get("items", [])]
+        active_ids = list(
+            db.scalars(select(DispositionHistory.stock_id).where(DispositionHistory.is_active.is_(True))).all()
+        )
+        target_ids = list(dict.fromkeys(pred_ids + active_ids))
+
+    rt_map = _fetch_realtime_map(db, target_ids)
+    preds = evaluate_predictions(db, realtime_overrides=rt_map)
+    tingpai_reached_map = {item["stock_id"]: item["is_tingpai_reached"] for item in preds.get("items", [])}
+
+    quotes_list = []
+    for sid in target_ids:
+        q = rt_map.get(sid)
+        if not q:
+            continue
+        quotes_list.append(
+            {
+                "stock_id": sid,
+                "price": round(float(q.get("price", 0.0)), 2),
+                "change_pct": round(float(q.get("change_pct", 0.0)), 2),
+                "volume_lots": int(q.get("volume_lots", 0)),
+                "est_volume_lots": int(q.get("est_volume_lots", q.get("volume_lots", 0))),
+                "is_tingpai_reached": bool(tingpai_reached_map.get(sid, False)),
+            }
+        )
+
+    new_alerts = evaluate_all_alerts(db, realtime_overrides=rt_map)
+
+    return {
+        "is_market_open": is_taiwan_market_open(),
+        "last_updated": _taipei_now_iso(),
+        "quotes": quotes_list,
+        "new_alerts": new_alerts,
+    }
+
+
+# 8. GET /api/realtime/quotes
+@router.get("/realtime/quotes", response_model=RealtimeQuotesResponse)
+def get_realtime_quotes(
+    stock_ids: Optional[str] = Query(None),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    return _build_realtime_payload(db, stock_ids)
+
+
+# 9. GET /api/realtime/stream (SSE)
+@router.get("/realtime/stream")
+async def stream_realtime_quotes(
+    request: Request,
+    stock_ids: Optional[str] = Query(None),
+    db: Session = Depends(get_db),
+) -> StreamingResponse:
+    async def event_generator() -> AsyncGenerator[str, None]:
+        while True:
+            if await request.is_disconnected():
+                break
+            payload = _build_realtime_payload(db, stock_ids)
+            yield f"event: quote_update\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
+            if payload.get("new_alerts"):
+                yield f"event: alert\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
+            await asyncio.sleep(15)
+
+    return StreamingResponse(event_generator(), media_type="text/event-stream")
+
+
+# 10. GET /api/health
+@router.get("/health", response_model=HealthResponse)
+def health_check(request: Request, db: Session = Depends(get_db)) -> dict[str, str]:
+    db_status = "connected"
+    try:
+        db.execute(text("SELECT 1"))
+    except Exception:
+        db_status = "disconnected"
+
+    scheduler = getattr(request.app.state, "scheduler", None)
+    is_running = bool(scheduler is not None and getattr(scheduler, "running", False))
+    if not is_running:
+        try:
+            from backend.crawler.scheduler import is_scheduler_running  # type: ignore
+
+            is_running = bool(is_scheduler_running())
+        except Exception:
+            pass
+    sched_status = "running" if is_running else "stopped"
+    return {
+        "status": "ok",
+        "db": db_status,
+        "scheduler": sched_status,
+    }
+
+
+# 11. POST /api/admin/sync
+@router.post("/admin/sync", response_model=AdminSyncResponse)
+def admin_sync(db: Session = Depends(get_db)) -> dict[str, Any]:
+    details: dict[str, Any] = {}
+
+    # Optional: invoke crawler daily sync if available
+    try:
+        from backend.crawler.scheduler import run_daily_sync  # type: ignore
+
+        details["crawler"] = run_daily_sync(db=db)
+    except Exception as exc:
+        details["crawler_note"] = f"skipped ({exc})"
+
+    updated_indicators = update_quote_indicators(db)
+    new_alerts = evaluate_all_alerts(db)
+    details["indicators_updated"] = updated_indicators
+    details["new_alerts_created"] = len(new_alerts)
+
+    return {
+        "status": "ok",
+        "synced_at": _taipei_now_iso(),
+        "details": details,
+    }

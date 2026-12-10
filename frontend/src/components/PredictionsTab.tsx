@@ -1,0 +1,492 @@
+"use client";
+
+import React, { useCallback, useEffect, useState } from "react";
+import {
+  AlertTriangle,
+  Pause,
+  Play,
+  RefreshCw,
+  Search,
+} from "lucide-react";
+import { getPredictions, getRealtimeQuotes } from "@/lib/api";
+import type { DataSourceMode } from "@/lib/api";
+import {
+  formatFixed,
+  formatMarketLabel,
+  formatPrice,
+  formatSignedPct,
+  getTwColorClass,
+  isValidNumber,
+} from "@/lib/format";
+import type {
+  AlertItem,
+  MarketType,
+  PredictionItem,
+  PredictionRuleType,
+  PredictionSortBy,
+} from "@/types/api";
+
+interface PredictionsTabProps {
+  forceMock: boolean;
+  onDataSourceChange: (source: DataSourceMode) => void;
+  onMarketOpenChange: (isOpen: boolean) => void;
+  onNewAlerts: (alerts: AlertItem[]) => void;
+  onLastPolledChange?: (timeStr: string) => void;
+}
+
+export function PredictionsTab({
+  forceMock,
+  onDataSourceChange,
+  onMarketOpenChange,
+  onNewAlerts,
+  onLastPolledChange,
+}: PredictionsTabProps) {
+  const [market, setMarket] = useState<MarketType>("ALL");
+  const [ruleType, setRuleType] = useState<PredictionRuleType>("ALL");
+  const [sortBy, setSortBy] = useState<PredictionSortBy>("days_asc");
+  const [showAll, setShowAll] = useState(false);
+  const [search, setSearch] = useState("");
+  const [items, setItems] = useState<PredictionItem[]>([]);
+  const [dataDate, setDataDate] = useState<string>("");
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [polling, setPolling] = useState(true);
+  const [lastPolled, setLastPolled] = useState<string>("");
+
+  const fetchPredictions = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await getPredictions({
+        market,
+        rule_type: ruleType,
+        sort_by: sortBy,
+        show_all: showAll,
+        search,
+      });
+      setItems(res.data.items);
+      setDataDate(res.data.data_date);
+      onDataSourceChange(res.source);
+      onMarketOpenChange(res.data.is_market_open);
+      const nowStr = new Date().toLocaleTimeString("zh-TW", { hour12: false });
+      setLastPolled(nowStr);
+      onLastPolledChange?.(nowStr);
+      setError(null);
+    } catch (err) {
+      onDataSourceChange("error");
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoading(false);
+    }
+  }, [market, ruleType, sortBy, showAll, search, onDataSourceChange, onMarketOpenChange, onLastPolledChange]);
+
+  useEffect(() => {
+    fetchPredictions();
+  }, [fetchPredictions]);
+
+  const pollRealtime = useCallback(async () => {
+    const ids = Array.from(new Set(items.map((i) => i.stock_id)));
+    if (ids.length === 0) return;
+    try {
+      const res = await getRealtimeQuotes({ stock_ids: ids });
+      onMarketOpenChange(res.data.is_market_open);
+      const polledStr = new Date(res.data.last_updated).toLocaleTimeString("zh-TW", {
+        hour12: false,
+      });
+      setLastPolled(polledStr);
+      onLastPolledChange?.(polledStr);
+    if (res.data.quotes.length > 0) {
+      const quoteMap = new Map(res.data.quotes.map((q) => [q.stock_id, q]));
+      setItems((prev) =>
+        prev.map((item) => {
+          const q = quoteMap.get(item.stock_id);
+          if (!q) return item;
+          const reached = q.is_tingpai_reached;
+          const distPct =
+            item.trigger_price > 0
+              ? Number(
+                  (((item.trigger_price - q.price) / q.price) * 100).toFixed(2)
+                )
+              : item.distance_to_trigger_price_pct;
+          return {
+            ...item,
+            current_price: q.price,
+            change_pct: q.change_pct,
+            volume_lots: q.volume_lots,
+            est_volume_lots: q.est_volume_lots,
+            is_tingpai_reached: reached,
+            distance_to_trigger_price_pct: distPct,
+            status_light: reached
+              ? "RED"
+              : distPct <= 3.0
+                ? "YELLOW"
+                : "GREEN",
+          };
+        })
+      );
+    }
+    if (res.data.new_alerts && res.data.new_alerts.length > 0) {
+      onNewAlerts(res.data.new_alerts);
+    }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }, [items, onMarketOpenChange, onNewAlerts, onLastPolledChange]);
+
+  useEffect(() => {
+    if (!polling) return;
+    const timer = setInterval(() => {
+      pollRealtime();
+    }, 15000);
+    return () => clearInterval(timer);
+  }, [polling, pollRealtime]);
+
+  return (
+    <div className="space-y-4">
+      {error && (
+        <div className="px-4 py-3 rounded-lg bg-red-500/15 border border-red-500/40 text-red-300 text-xs font-mono">
+          ⚠️ 注意預測載入失敗：{error}
+        </div>
+      )}
+      {/* Control Bar */}
+      <div className="rounded-xl bg-[#12161F] border border-[#1F2737] p-4 flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          {/* Market Filter */}
+          <div className="flex items-center bg-[#0B0E14] p-1 rounded-lg border border-[#1F2737]">
+            {(
+              [
+                { value: "ALL", label: "全部市場" },
+                { value: "TWSE", label: "上市" },
+                { value: "TPEX", label: "上櫃" },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.value}
+                onClick={() => setMarket(opt.value)}
+                className={`px-2.5 py-1 rounded text-xs font-medium transition-colors cursor-pointer ${
+                  market === opt.value
+                    ? "bg-amber-500/20 text-amber-400"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
+          {/* Rule Type Filter */}
+          <div className="flex items-center bg-[#0B0E14] p-1 rounded-lg border border-[#1F2737] overflow-x-auto">
+            {(
+              [
+                { value: "ALL", label: "全部條款" },
+                { value: "CLAUSE_1", label: "連3天第一款" },
+                { value: "CONSECUTIVE", label: "連5天注意" },
+                { value: "CUMULATIVE", label: "10日6次/30日12次" },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.value}
+                onClick={() => setRuleType(opt.value)}
+                className={`px-2.5 py-1 rounded text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
+                  ruleType === opt.value
+                    ? "bg-amber-500/20 text-amber-400"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
+          {/* Sort */}
+          <select
+            value={sortBy}
+            onChange={(e) => setSortBy(e.target.value as PredictionSortBy)}
+            className="bg-[#0B0E14] border border-[#1F2737] rounded-lg px-2.5 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-amber-500/50"
+          >
+            <option value="days_asc">排序：最快進入處置 (1日後優先)</option>
+            <option value="distance_asc">排序：距離觸發價最近</option>
+            <option value="streak_desc">排序：連次最高</option>
+            <option value="change_desc">排序：漲幅最高</option>
+          </select>
+
+          {/* Show All Toggle */}
+          <button
+            onClick={() => setShowAll((v) => !v)}
+            className={`px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
+              showAll
+                ? "bg-amber-500/20 text-amber-400 border-amber-500/40"
+                : "bg-[#0B0E14] text-slate-400 border-[#1F2737] hover:text-slate-200"
+            }`}
+            title="預設僅顯示最快 1～3 日後可能進入處置的風險股"
+          >
+            {showAll ? "顯示全部注意股：開" : "僅核心風險股 (1~3日)"}
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          {/* Search */}
+          <div className="relative flex-1 sm:flex-initial">
+            <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="搜尋代號 / 股名..."
+              className="w-full sm:w-48 bg-[#0B0E14] border border-[#1F2737] rounded-lg pl-8 pr-3 py-1.5 text-xs text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-amber-500/50"
+            />
+          </div>
+
+          {/* Polling Controls */}
+          <div className="flex items-center gap-1.5 bg-[#0B0E14] border border-[#1F2737] rounded-lg px-2.5 py-1">
+            <button
+              onClick={() => setPolling((p) => !p)}
+              className="flex items-center gap-1 text-xs text-slate-300 hover:text-amber-400 cursor-pointer"
+              title={polling ? "暫停 15 秒即時輪詢" : "啟動 15 秒即時輪詢"}
+            >
+              {polling ? (
+                <>
+                  <Pause className="w-3.5 h-3.5 text-emerald-400" />
+                  <span className="text-[11px] text-emerald-400 font-mono">
+                    15s LIVE
+                  </span>
+                </>
+              ) : (
+                <>
+                  <Play className="w-3.5 h-3.5 text-slate-400" />
+                  <span className="text-[11px] text-slate-400 font-mono">
+                    PAUSED
+                  </span>
+                </>
+              )}
+            </button>
+            <span className="text-slate-700">|</span>
+            <button
+              onClick={pollRealtime}
+              className="text-slate-400 hover:text-amber-400 cursor-pointer"
+              title="立即更新即時報價"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Summary Strip */}
+      <div className="flex items-center justify-between text-xs text-slate-400 px-1">
+        <div>
+          資料基準日：
+          <span className="font-mono text-slate-200">{dataDate || "—"}</span>
+          <span className="mx-2 text-slate-700">|</span>
+          聽牌監控標的：
+          <span className="font-mono text-amber-400 font-semibold">
+            {items.length}
+          </span>{" "}
+          檔
+        </div>
+        {lastPolled && (
+          <div className="font-mono text-[11px] text-slate-500">
+            報價更新：{lastPolled}
+          </div>
+        )}
+      </div>
+
+      {/* Main Table */}
+      <div className="rounded-xl bg-[#12161F] border border-[#1F2737] overflow-hidden">
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse">
+            <thead>
+              <tr className="border-b border-[#1F2737] bg-[#161B26] text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
+                <th className="py-3 px-4 sticky left-0 z-10 bg-[#161B26] whitespace-nowrap">股票名稱 / 代碼</th>
+                <th className="py-3 px-3 text-right">現價 / 漲幅</th>
+                <th className="py-3 px-3 text-right">預估量 / 週轉率</th>
+                <th className="py-3 px-3">連次 / 犯次</th>
+                <th className="py-3 px-3 text-right">月線斜率 / 布林位階</th>
+                <th className="py-3 px-3 text-right">預測觸發價 / 距離</th>
+                <th className="py-3 px-3 text-right">預測觸發量</th>
+                <th className="py-3 px-4">狀態燈號</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#1F2737] text-xs">
+              {loading ? (
+                <tr>
+                  <td colSpan={8} className="py-12 text-center text-slate-500">
+                    載入聽牌倒推數據中...
+                  </td>
+                </tr>
+              ) : items.length === 0 ? (
+                <tr>
+                  <td colSpan={8} className="py-12 text-center text-slate-500">
+                    查無符合條件的注意預測標的
+                  </td>
+                </tr>
+              ) : (
+                items.map((item) => {
+                  const isRed = item.status_light === "RED";
+                  const isYellow = item.status_light === "YELLOW";
+                  return (
+                    <tr
+                      key={item.stock_id}
+                      className={`transition-colors hover:bg-[#181D29] ${
+                        isRed ? "bg-red-950/15" : ""
+                      }`}
+                    >
+                      {/* Stock */}
+                      <td className="py-3 px-4 sticky left-0 z-10 bg-[#12161F] whitespace-nowrap">
+                        <div className="flex items-center gap-2">
+                          <span className="font-bold text-slate-100 text-sm">
+                            {item.stock_name}
+                          </span>
+                          <span className="font-mono text-slate-400">
+                            {item.stock_id}
+                          </span>
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700">
+                            {formatMarketLabel(item.market)}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-slate-500 mt-0.5">
+                          {item.trigger_rule}
+                        </div>
+                      </td>
+
+                      {/* Price & Change */}
+                      <td className="py-3 px-3 text-right font-mono tabular-nums">
+                        <div
+                          className={`text-sm font-bold ${getTwColorClass(
+                            item.change_pct
+                          )}`}
+                        >
+                          {formatPrice(item.current_price)}
+                        </div>
+                        <div
+                          className={`text-[11px] ${getTwColorClass(
+                            item.change_pct
+                          )}`}
+                        >
+                          {formatSignedPct(item.change_pct)}
+                        </div>
+                      </td>
+
+                      {/* Est Vol & Turnover */}
+                      <td className="py-3 px-3 text-right font-mono tabular-nums">
+                        <div className="text-slate-200">
+                          {isValidNumber(item.est_volume_lots) ? item.est_volume_lots.toLocaleString() : "-"} 張
+                        </div>
+                        <div className="text-[11px] text-slate-400">
+                          週轉 {formatFixed(item.turnover_rate, 2, "%")}
+                        </div>
+                      </td>
+
+                      {/* Streak & Offense */}
+                      <td className="py-3 px-3">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-400 border border-amber-500/30 font-mono text-[11px] font-semibold">
+                            連{item.attention_streak}
+                          </span>
+                          <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700 text-[11px]">
+                            {item.offense_type} · {item.predicted_interval_min}分盤 · 關{item.predicted_total_days ?? (item.offense_type === "累犯" ? 7 : 5)}天
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-slate-500 font-mono mt-1">
+                          款一:{item.attention_clause1_streak} / 10日:{item.attention_10d} / 30日:{item.attention_30d}
+                        </div>
+                      </td>
+
+                      {/* MA20 slope & BB position */}
+                      <td className="py-3 px-3 text-right font-mono tabular-nums">
+                        <div className={getTwColorClass(item.ma20_slope)}>
+                          月斜 {formatSignedPct(item.ma20_slope, 2)}
+                        </div>
+                        <div className="text-[11px] text-slate-400">
+                          布林位階{" "}
+                          <span
+                            className={
+                              isValidNumber(item.bb_position) && item.bb_position >= 7
+                                ? "text-red-400 font-semibold"
+                                : "text-slate-300"
+                            }
+                          >
+                            {formatFixed(item.bb_position, 1)}
+                          </span>
+                        </div>
+                      </td>
+
+                      {/* Trigger Price & Distance */}
+                      <td className="py-3 px-3 text-right font-mono tabular-nums">
+                        <div className="text-amber-400 font-semibold">
+                          {formatPrice(item.trigger_price)}
+                        </div>
+                        <div
+                          className={`text-[11px] ${
+                            isValidNumber(item.distance_to_trigger_price_pct) && item.distance_to_trigger_price_pct <= 0
+                              ? "text-red-400 font-bold"
+                              : isValidNumber(item.distance_to_trigger_price_pct) && item.distance_to_trigger_price_pct <= 3
+                                ? "text-amber-400"
+                                : "text-slate-400"
+                          }`}
+                        >
+                          距離 {formatSignedPct(item.distance_to_trigger_price_pct, 2)}
+                        </div>
+                      </td>
+
+                      {/* Trigger Volume */}
+                      <td className="py-3 px-3 text-right font-mono tabular-nums">
+                        <div className="text-slate-200">
+                          {isValidNumber(item.trigger_volume_lots) ? item.trigger_volume_lots.toLocaleString() : "-"} 張
+                        </div>
+                        <div className="text-[11px] text-slate-500">
+                          門檻週轉 {formatFixed(item.trigger_turnover_rate, 1, "%")}
+                        </div>
+                      </td>
+
+                      {/* Status Light & Days to Disposition */}
+                      <td className="py-3 px-4 space-y-1.5">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          {item.is_official_tingpai && (
+                            <span className="inline-block px-1.5 py-0.5 rounded bg-red-500/25 text-red-300 border border-red-500/40 text-[10px] font-bold">
+                              官方聽牌
+                            </span>
+                          )}
+                          {(() => {
+                            const d = item.days_to_disposition ?? 1;
+                            const label = `最快 ${d} 日後${item.is_repeat_disposition ? "再次處置" : "進入處置"}`;
+                            const cls =
+                              d === 1
+                                ? "bg-red-500/15 text-red-400 border-red-500/30 font-semibold"
+                                : d === 2
+                                  ? "bg-amber-500/15 text-amber-400 border-amber-500/30 font-medium"
+                                  : "bg-slate-800 text-slate-300 border-slate-700";
+                            return (
+                              <span className={`inline-block px-2 py-0.5 rounded border text-[11px] ${cls}`}>
+                                {label}
+                              </span>
+                            );
+                          })()}
+                        </div>
+                        {isRed ? (
+                          <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-red-500/20 border border-red-500/40 text-red-400 text-xs font-semibold">
+                            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                            <span>⚠️ 盤中已達處置標準</span>
+                          </div>
+                        ) : isYellow ? (
+                          <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-amber-500/15 border border-amber-500/30 text-amber-400 text-xs font-medium">
+                            <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse" />
+                            <span>警戒 (3%內)</span>
+                          </div>
+                        ) : (
+                          <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-xs font-medium">
+                            <span className="w-2 h-2 rounded-full bg-emerald-400" />
+                            <span>追蹤觀察</span>
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,350 @@
+"use client";
+
+import React, { useEffect, useRef, useState } from "react";
+import {
+  Activity,
+  Bell,
+  Check,
+  CheckCheck,
+  Database,
+  Flame,
+  Lock,
+  Newspaper,
+  BarChart3,
+  Radio,
+  Volume2,
+  VolumeX,
+  X,
+} from "lucide-react";
+import type { AlertItem } from "@/types/api";
+import type { DataSourceMode } from "@/lib/api";
+
+export type ActiveTab = "predictions" | "dispositions" | "daily-report" | "stats";
+
+interface TopNavProps {
+  activeTab: ActiveTab;
+  onTabChange: (tab: ActiveTab) => void;
+  alerts: AlertItem[];
+  unreadCount: number;
+  onMarkRead: (id: number) => void;
+  onMarkAllRead: () => void;
+  dataSource: DataSourceMode;
+  forceMock: boolean;
+  onToggleForceMock: () => void;
+  isMarketOpen: boolean;
+  lastPolled?: string;
+  soundEnabled: boolean;
+  onToggleSound: () => void;
+}
+
+const TABS: { id: ActiveTab; label: string; icon: React.ReactNode }[] = [
+  {
+    id: "predictions",
+    label: "🔥 注意預測",
+    icon: <Flame className="w-4 h-4" />,
+  },
+  {
+    id: "dispositions",
+    label: "🔒 處置坐牢中",
+    icon: <Lock className="w-4 h-4" />,
+  },
+  {
+    id: "daily-report",
+    label: "📰 處置日報",
+    icon: <Newspaper className="w-4 h-4" />,
+  },
+  {
+    id: "stats",
+    label: "📊 處置前後統計",
+    icon: <BarChart3 className="w-4 h-4" />,
+  },
+];
+
+function getAlertBadgeStyle(alertType: string) {
+  switch (alertType) {
+    case "PRODIGAL_RETURN":
+      return "bg-emerald-500/15 text-emerald-400 border-emerald-500/30";
+    case "COMEBACK":
+      return "bg-red-500/15 text-red-400 border-red-500/30";
+    case "TINGPAI_REACHED":
+      return "bg-amber-500/15 text-amber-400 border-amber-500/30";
+    case "UPCOMING_RELEASE":
+      return "bg-sky-500/15 text-sky-400 border-sky-500/30";
+    default:
+      return "bg-slate-700/40 text-slate-300 border-slate-600/40";
+  }
+}
+
+function formatTime(iso: string) {
+  try {
+    const d = new Date(iso);
+    return d.toLocaleTimeString("zh-TW", {
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    });
+  } catch {
+    return iso;
+  }
+}
+
+export function TopNav({
+  activeTab,
+  onTabChange,
+  alerts,
+  unreadCount,
+  onMarkRead,
+  onMarkAllRead,
+  dataSource,
+  forceMock,
+  onToggleForceMock,
+  isMarketOpen,
+  lastPolled,
+  soundEnabled,
+  onToggleSound,
+}: TopNavProps) {
+  const [notifOpen, setNotifOpen] = useState(false);
+  const dropdownRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    function handleClickOutside(e: MouseEvent) {
+      if (
+        dropdownRef.current &&
+        !dropdownRef.current.contains(e.target as Node)
+      ) {
+        setNotifOpen(false);
+      }
+    }
+    if (notifOpen) {
+      document.addEventListener("mousedown", handleClickOutside);
+    }
+    return () => document.removeEventListener("mousedown", handleClickOutside);
+  }, [notifOpen]);
+
+  return (
+    <header className="sticky top-0 z-40 border-b border-[#1F2737] bg-[#0B0E14]/95 backdrop-blur-md">
+      <div className="max-w-[1600px] mx-auto px-4 sm:px-6">
+        <div className="flex items-center justify-between h-14 gap-4">
+          {/* Brand */}
+          <div className="flex items-center gap-3 shrink-0">
+            <div className="flex items-center justify-center w-8 h-8 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-400">
+              <Activity className="w-4 h-4" />
+            </div>
+            <div className="leading-tight">
+              <div className="text-sm font-bold tracking-wide text-slate-100 flex items-center gap-2">
+                <span>台股處置預測終端</span>
+                <span className="hidden sm:inline-block text-[10px] font-mono px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-400 border border-amber-500/30">
+                  QUANT v1.0
+                </span>
+              </div>
+              <div className="text-[11px] text-slate-400 hidden sm:block">
+                Taiwan Stock Disposition Predictor
+              </div>
+            </div>
+          </div>
+
+          {/* Desktop Tabs */}
+          <nav className="hidden lg:flex items-center gap-1 bg-[#12161F] p-1 rounded-lg border border-[#1F2737]">
+            {TABS.map((tab) => {
+              const isActive = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  onClick={() => onTabChange(tab.id)}
+                  className={`px-3.5 py-1.5 rounded-md text-xs font-medium transition-all flex items-center gap-1.5 cursor-pointer ${
+                    isActive
+                      ? "bg-amber-500/20 text-amber-400 border border-amber-500/40 shadow-sm"
+                      : "text-slate-400 hover:text-slate-200 hover:bg-[#181D29] border border-transparent"
+                  }`}
+                >
+                  <span>{tab.label}</span>
+                </button>
+              );
+            })}
+          </nav>
+
+          {/* Right Status + Notification Center */}
+          <div className="flex items-center gap-2.5 shrink-0">
+            {/* Market Open Pill */}
+            <div
+              className={`hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium border ${
+                isMarketOpen
+                  ? "bg-red-500/10 text-red-400 border-red-500/30"
+                  : "bg-slate-800/70 text-slate-400 border-slate-700"
+              }`}
+            >
+              <Radio
+                className={`w-3 h-3 ${isMarketOpen ? "animate-pulse text-red-400" : "text-slate-500"}`}
+              />
+              <span>{isMarketOpen ? "盤中交易" : "已收盤"}</span>
+              {lastPolled && (
+                <span className="hidden xl:inline font-mono text-[10px] text-slate-300 border-l border-slate-700 pl-1.5 ml-0.5">
+                  每 15 秒更新 · {lastPolled}
+                </span>
+              )}
+            </div>
+
+            {/* Data Source Status (Live API or Error) */}
+            <div
+              title="後端 FastAPI 即時連線狀態"
+              className={`flex items-center gap-1.5 px-2 sm:px-2.5 py-1 rounded-full text-[11px] font-medium border ${
+                dataSource === "live"
+                  ? "bg-emerald-500/10 text-emerald-400 border-emerald-500/30"
+                  : "bg-red-500/10 text-red-400 border-red-500/30"
+              }`}
+            >
+              <Database className="w-3 h-3" />
+              <span className="hidden md:inline">{dataSource === "live" ? "API 即時連線" : "API 連線異常"}</span>
+            </div>
+
+            {/* Sound Toggle & Test Chime */}
+            <button
+              onClick={onToggleSound}
+              title={soundEnabled ? "策略通知音效：開啟（點擊靜音）" : "策略通知音效：靜音（點擊開啟並試聽）"}
+              aria-label={soundEnabled ? "靜音策略通知音效" : "開啟並試聽策略通知音效"}
+              className={`flex items-center justify-center w-8 h-8 rounded-lg border transition-colors cursor-pointer ${
+                soundEnabled
+                  ? "bg-amber-500/15 text-amber-400 border-amber-500/30 hover:bg-amber-500/25"
+                  : "bg-[#12161F] text-slate-500 border-[#1F2737] hover:text-slate-300"
+              }`}
+            >
+              {soundEnabled ? (
+                <Volume2 className="w-4 h-4" />
+              ) : (
+                <VolumeX className="w-4 h-4" />
+              )}
+            </button>
+
+            {/* Notification Bell */}
+            <div className="relative" ref={dropdownRef}>
+              <button
+                onClick={() => setNotifOpen((v) => !v)}
+                className={`relative flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
+                  notifOpen
+                    ? "bg-[#181D29] text-amber-400 border-amber-500/40"
+                    : "bg-[#12161F] text-slate-200 border-[#1F2737] hover:border-slate-600"
+                }`}
+                aria-label="通知中心"
+              >
+                <Bell className="w-4 h-4" />
+                <span className="hidden sm:inline">通知</span>
+                {unreadCount > 0 && (
+                  <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-red-500 text-white text-[10px] font-bold font-mono tabular-nums">
+                    {unreadCount > 99 ? "99+" : unreadCount}
+                  </span>
+                )}
+              </button>
+
+              {/* Notification Drawer / Dropdown */}
+              {notifOpen && (
+                <div className="absolute right-0 mt-2 w-[92vw] max-w-md max-h-[75vh] flex flex-col rounded-xl bg-[#12161F] border border-[#263145] shadow-2xl shadow-black/70 overflow-hidden z-50">
+                  <div className="flex items-center justify-between px-4 py-3 border-b border-[#1F2737] bg-[#161B26]">
+                    <div className="flex items-center gap-2">
+                      <Bell className="w-4 h-4 text-amber-400" />
+                      <span className="text-sm font-semibold text-slate-100">
+                        策略警示通知中心
+                      </span>
+                      {unreadCount > 0 && (
+                        <span className="text-[11px] px-1.5 py-0.5 rounded bg-red-500/20 text-red-400 font-mono">
+                          {unreadCount} 未讀
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {unreadCount > 0 && (
+                        <button
+                          onClick={onMarkAllRead}
+                          className="flex items-center gap-1 text-[11px] text-amber-400 hover:text-amber-300 cursor-pointer"
+                        >
+                          <CheckCheck className="w-3.5 h-3.5" />
+                          <span>全部已讀</span>
+                        </button>
+                      )}
+                      <button
+                        onClick={() => setNotifOpen(false)}
+                        className="text-slate-400 hover:text-slate-200 cursor-pointer"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="overflow-y-auto divide-y divide-[#1F2737]">
+                    {alerts.length === 0 ? (
+                      <div className="py-10 text-center text-xs text-slate-500">
+                        目前尚無策略警示通知
+                      </div>
+                    ) : (
+                      alerts.map((alert) => (
+                        <div
+                          key={alert.id}
+                          className={`px-4 py-3 transition-colors ${
+                            alert.is_read
+                              ? "bg-[#12161F] opacity-65"
+                              : "bg-[#171E2C] hover:bg-[#1B2333]"
+                          }`}
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span
+                                className={`text-[11px] font-semibold px-1.5 py-0.5 rounded border ${getAlertBadgeStyle(
+                                  alert.alert_type
+                                )}`}
+                              >
+                                {alert.title}
+                              </span>
+                              {!alert.is_read && (
+                                <span className="w-2 h-2 rounded-full bg-red-500 shrink-0" />
+                              )}
+                            </div>
+                            <span className="text-[11px] font-mono text-slate-500 shrink-0">
+                              {formatTime(alert.triggered_at)}
+                            </span>
+                          </div>
+                          <p className="mt-1.5 text-xs text-slate-300 leading-relaxed">
+                            {alert.message}
+                          </p>
+                          {!alert.is_read && (
+                            <div className="mt-2 flex justify-end">
+                              <button
+                                onClick={() => onMarkRead(alert.id)}
+                                className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-amber-400 cursor-pointer"
+                              >
+                                <Check className="w-3 h-3" />
+                                <span>標記已讀</span>
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* Mobile / Tablet Tabs */}
+        <div className="flex lg:hidden items-center gap-1 pb-2.5 overflow-x-auto">
+          {TABS.map((tab) => {
+            const isActive = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                onClick={() => onTabChange(tab.id)}
+                className={`px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap transition-all cursor-pointer ${
+                  isActive
+                    ? "bg-amber-500/20 text-amber-400 border border-amber-500/40"
+                    : "text-slate-400 hover:text-slate-200 bg-[#12161F] border border-[#1F2737]"
+                }`}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    </header>
+  );
+}

@@ -1,0 +1,129 @@
+"""FastAPI application entrypoint for Taiwan Stock Disposition Predictor."""
+
+from __future__ import annotations
+
+from contextlib import asynccontextmanager
+import logging
+from pathlib import Path
+import threading
+from typing import AsyncGenerator
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
+
+from backend.api.routes import router as api_router
+
+logger = logging.getLogger(__name__)
+
+FRONTEND_OUT_DIR = Path(__file__).resolve().parent.parent / "frontend" / "out"
+
+
+def _bootstrap_empty_db_in_background() -> None:
+    """Populate SQLite on cold start (e.g. Render free tier ephemeral disk)."""
+    try:
+        from backend.crawler.backfill import run_backfill
+        from backend.crawler.scheduler import run_daily_sync
+        from backend.db.database import SessionLocal
+        from backend.db.models import DailyQuote, DispositionHistory
+        from backend.engine.alerts_engine import evaluate_all_alerts
+
+        with SessionLocal() as db:
+            has_quotes = db.query(DailyQuote).limit(1).count() > 0
+            has_disps = db.query(DispositionHistory).limit(1).count() > 0
+            if has_quotes and has_disps:
+                return
+
+        logger.info("Empty database detected on startup; running background backfill...")
+        with SessionLocal() as db:
+            run_backfill(db, days=22, rate_limit_sec=0.3)
+            run_daily_sync(db=db)
+            evaluate_all_alerts(db)
+        logger.info("Background startup backfill completed.")
+    except Exception as exc:
+        logger.warning("Background startup backfill failed: %s", exc)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
+    """Initialize database tables, cold-start backfill, and APScheduler."""
+    app.state.scheduler = None
+
+    try:
+        from backend.db.database import init_db  # type: ignore
+
+        init_db()
+    except Exception as exc:
+        logger.warning("init_db skipped or failed: %s", exc)
+
+    threading.Thread(
+        target=_bootstrap_empty_db_in_background,
+        name="startup-db-bootstrap",
+        daemon=True,
+    ).start()
+
+    try:
+        from backend.crawler import scheduler as sched_mod  # type: ignore
+
+        start_fn = getattr(sched_mod, "start_scheduler", None) or getattr(
+            sched_mod, "create_scheduler", None
+        )
+        if callable(start_fn):
+            sched = start_fn()
+            app.state.scheduler = sched
+    except Exception as exc:
+        logger.info("Scheduler not started: %s", exc)
+
+    try:
+        yield
+    finally:
+        sched = getattr(app.state, "scheduler", None)
+        if sched is not None and hasattr(sched, "shutdown"):
+            try:
+                sched.shutdown(wait=False)
+            except Exception:
+                pass
+        else:
+            try:
+                from backend.crawler.scheduler import stop_scheduler  # type: ignore
+
+                stop_scheduler()
+            except Exception:
+                pass
+
+
+app = FastAPI(
+    title="Taiwan Stock Disposition Predictor API",
+    version="1.0.0",
+    description="台股注意股聽牌預測、處置進度監控與量化統計引擎",
+    lifespan=lifespan,
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+        "*",
+    ],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+app.include_router(api_router)
+
+if FRONTEND_OUT_DIR.is_dir():
+    app.mount(
+        "/",
+        StaticFiles(directory=str(FRONTEND_OUT_DIR), html=True),
+        name="frontend",
+    )
+else:
+    @app.get("/")
+    def root() -> dict[str, str]:
+        return {
+            "service": "taiwan-stock-disposition-predictor",
+            "docs": "/docs",
+            "note": "frontend/out not built yet; run 'cd frontend && npm run build'",
+        }

@@ -1,0 +1,366 @@
+"use client";
+
+import React, { useCallback, useEffect, useState } from "react";
+import { Flame, Search } from "lucide-react";
+import { getDispositions } from "@/lib/api";
+import type { DataSourceMode } from "@/lib/api";
+import {
+  formatFixed,
+  formatMarketLabel,
+  formatPrice,
+  formatSignedPct,
+  getTwColorClass,
+} from "@/lib/format";
+import type {
+  DispositionSortBy,
+  DispositionTotalDays,
+  DispositionItem,
+  MarketType,
+  OffenseTypeFilter,
+} from "@/types/api";
+
+interface DispositionsTabProps {
+  forceMock: boolean;
+  onDataSourceChange: (source: DataSourceMode) => void;
+}
+
+export function DispositionsTab({
+  forceMock,
+  onDataSourceChange,
+}: DispositionsTabProps) {
+  const [market, setMarket] = useState<MarketType>("ALL");
+  const [totalDaysFilter, setTotalDaysFilter] = useState<DispositionTotalDays>("ALL");
+  const [offenseType, setOffenseType] = useState<OffenseTypeFilter>("ALL");
+  const [sortBy, setSortBy] = useState<DispositionSortBy>("cumulative_return_asc");
+  const [search, setSearch] = useState("");
+  const [items, setItems] = useState<DispositionItem[]>([]);
+  const [dataDate, setDataDate] = useState<string>("");
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const fetchDispositions = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await getDispositions({
+        market,
+        total_days: totalDaysFilter,
+        offense_type: offenseType,
+        sort_by: sortBy,
+        search,
+      });
+      setItems(res.data.items);
+      setDataDate(res.data.data_date);
+      onDataSourceChange(res.source);
+      setError(null);
+    } catch (err) {
+      onDataSourceChange("error");
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoading(false);
+    }
+  }, [market, totalDaysFilter, offenseType, sortBy, search, onDataSourceChange]);
+
+  useEffect(() => {
+    fetchDispositions();
+  }, [fetchDispositions]);
+
+  const prodigalCount = items.filter(
+    (i) => i.is_prodigal_zone || i.cumulative_return_pct <= -10.0
+  ).length;
+
+  return (
+    <div className="space-y-4">
+      {error && (
+        <div className="px-4 py-3 rounded-lg bg-red-500/15 border border-red-500/40 text-red-300 text-xs font-mono">
+          ⚠️ 處置坐牢中載入失敗：{error}
+        </div>
+      )}
+      {/* Filter Bar */}
+      <div className="rounded-xl bg-[#12161F] border border-[#1F2737] p-4 flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          {/* Total Days Filter (2分盤: 關5天 / 關7天) */}
+          <div className="flex items-center bg-[#0B0E14] p-1 rounded-lg border border-[#1F2737]">
+            {(
+              [
+                { value: "ALL", label: "全部天數" },
+                { value: "5", label: "關5天" },
+                { value: "7", label: "關7天" },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.value}
+                onClick={() => setTotalDaysFilter(opt.value)}
+                className={`px-2.5 py-1 rounded text-xs font-medium transition-colors cursor-pointer ${
+                  totalDaysFilter === opt.value
+                    ? "bg-amber-500/20 text-amber-400"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
+          {/* Offense Filter */}
+          <div className="flex items-center bg-[#0B0E14] p-1 rounded-lg border border-[#1F2737]">
+            {(
+              [
+                { value: "ALL", label: "全部犯次" },
+                { value: "初犯", label: "初犯" },
+                { value: "累犯", label: "累犯" },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.value}
+                onClick={() => setOffenseType(opt.value)}
+                className={`px-2.5 py-1 rounded text-xs font-medium transition-colors cursor-pointer ${
+                  offenseType === opt.value
+                    ? "bg-amber-500/20 text-amber-400"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
+          {/* Market Filter */}
+          <div className="flex items-center bg-[#0B0E14] p-1 rounded-lg border border-[#1F2737]">
+            {(
+              [
+                { value: "ALL", label: "全市場" },
+                { value: "TWSE", label: "上市" },
+                { value: "TPEX", label: "上櫃" },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.value}
+                onClick={() => setMarket(opt.value)}
+                className={`px-2.5 py-1 rounded text-xs font-medium transition-colors cursor-pointer ${
+                  market === opt.value
+                    ? "bg-amber-500/20 text-amber-400"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
+          {/* Sort */}
+          <select
+            value={sortBy}
+            onChange={(e) => setSortBy(e.target.value as DispositionSortBy)}
+            className="bg-[#0B0E14] border border-[#1F2737] rounded-lg px-2.5 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-amber-500/50"
+          >
+            <option value="cumulative_return_asc">排序：累計跌幅最深 (浪子回頭)</option>
+            <option value="cumulative_return_desc">排序：累計漲幅最高</option>
+            <option value="remaining_days_asc">排序：即將出關 (處置末日優先)</option>
+            <option value="remaining_days_desc">排序：剛進處置 (第 1 天優先)</option>
+            <option value="volume_desc">排序：成交量最大 (由大到小)</option>
+          </select>
+        </div>
+
+        {/* Search */}
+        <div className="relative">
+          <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="搜尋代號 / 股名..."
+            className="w-full sm:w-52 bg-[#0B0E14] border border-[#1F2737] rounded-lg pl-8 pr-3 py-1.5 text-xs text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-amber-500/50"
+          />
+        </div>
+      </div>
+
+      {/* Summary Strip */}
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400 px-1">
+        <div>
+          資料基準日：
+          <span className="font-mono text-slate-200">{dataDate || "—"}</span>
+          <span className="mx-2 text-slate-700">|</span>
+          處置坐牢中：
+          <span className="font-mono text-amber-400 font-semibold">
+            {items.length}
+          </span>{" "}
+          檔
+        </div>
+        <div className="flex items-center gap-1.5 text-emerald-400">
+          <Flame className="w-3.5 h-3.5" />
+          <span>
+            浪子回頭觀察區（處置後累計 &le; -10%）：
+            <strong className="font-mono">{prodigalCount}</strong> 檔
+          </span>
+        </div>
+      </div>
+
+      {/* Table */}
+      <div className="rounded-xl bg-[#12161F] border border-[#1F2737] overflow-hidden">
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse">
+            <thead>
+              <tr className="border-b border-[#1F2737] bg-[#161B26] text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
+                <th className="py-3 px-4 sticky left-0 z-10 bg-[#161B26] whitespace-nowrap">股票名稱 / 代碼</th>
+                <th className="py-3 px-3">分盤 / 犯次</th>
+                <th className="py-3 px-3">處置起訖日</th>
+                <th className="py-3 px-3 text-center">處置進度</th>
+                <th className="py-3 px-3 text-right">現價 / 成交量</th>
+                <th className="py-3 px-3 text-right">基準價</th>
+                <th className="py-3 px-3 text-right">處置後累計漲跌幅</th>
+                <th className="py-3 px-4 text-right">月斜 / 布林位階</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#1F2737] text-xs">
+              {loading ? (
+                <tr>
+                  <td colSpan={8} className="py-12 text-center text-slate-500">
+                    載入處置監控清單中...
+                  </td>
+                </tr>
+              ) : items.length === 0 ? (
+                <tr>
+                  <td colSpan={8} className="py-12 text-center text-slate-500">
+                    查無符合條件的處置股
+                  </td>
+                </tr>
+              ) : (
+                items.map((item) => {
+                  const isProdigal =
+                    item.is_prodigal_zone || item.cumulative_return_pct <= -10.0;
+                  return (
+                    <tr
+                      key={item.stock_id}
+                      className={`transition-colors hover:bg-[#181D29] ${
+                        isProdigal ? "bg-emerald-950/15" : ""
+                      }`}
+                    >
+                      {/* Stock */}
+                      <td className="py-3 px-4 sticky left-0 z-10 bg-[#12161F] whitespace-nowrap">
+                        <div className="flex items-center gap-2">
+                          <span className="font-bold text-slate-100 text-sm">
+                            {item.stock_name}
+                          </span>
+                          <span className="font-mono text-slate-400">
+                            {item.stock_id}
+                          </span>
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700">
+                            {formatMarketLabel(item.market)}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-slate-500 mt-0.5 max-w-xs truncate" title={item.reason}>
+                          {item.reason}
+                        </div>
+                      </td>
+
+                      {/* Interval / Offense */}
+                      <td className="py-3 px-3">
+                        <div className="flex items-center gap-1.5">
+                          <span
+                            className={`px-1.5 py-0.5 rounded font-mono text-[11px] font-semibold border ${
+                              item.matching_interval_min === 20
+                                ? "bg-red-500/15 text-red-400 border-red-500/30"
+                                : "bg-amber-500/15 text-amber-400 border-amber-500/30"
+                            }`}
+                          >
+                            {item.matching_interval_min}分盤
+                          </span>
+                          <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700 text-[11px]">
+                            {item.offense_type}
+                          </span>
+                        </div>
+                      </td>
+
+                      {/* Period */}
+                      <td className="py-3 px-3 font-mono text-slate-300">
+                        <div>{item.start_date}</div>
+                        <div className="text-[11px] text-slate-500">
+                          ~ {item.end_date}
+                        </div>
+                      </td>
+
+                      {/* Elapsed progress */}
+                      <td className="py-3 px-3 text-center">
+                        {(() => {
+                          const elapsed =
+                            item.elapsed_days ??
+                            Math.max(1, item.total_days - item.remaining_days + 1);
+                          const isLastDay = elapsed >= item.total_days;
+                          return (
+                            <span
+                              className={`inline-flex items-center px-2.5 py-1 rounded-md font-mono font-bold text-xs border whitespace-nowrap ${
+                                isLastDay
+                                  ? "bg-amber-500/20 text-amber-300 border-amber-500/40"
+                                  : "bg-[#0B0E14] text-slate-200 border-[#1F2737]"
+                              }`}
+                            >
+                              {isLastDay
+                                ? `第 ${elapsed} / ${item.total_days} 天 · 明日出關`
+                                : `第 ${elapsed} / ${item.total_days} 天`}
+                            </span>
+                          );
+                        })()}
+                      </td>
+
+                      {/* Current price */}
+                      <td className="py-3 px-3 text-right font-mono tabular-nums">
+                        <div
+                          className={`text-sm font-bold ${getTwColorClass(
+                            item.daily_change_pct
+                          )}`}
+                        >
+                          {formatPrice(item.current_price)}
+                        </div>
+                        <div
+                          className={`text-[11px] ${getTwColorClass(
+                            item.daily_change_pct
+                          )}`}
+                        >
+                          {formatSignedPct(item.daily_change_pct)}
+                        </div>
+                        <div className="text-[11px] text-slate-400">
+                          {(item.volume_lots ?? 0).toLocaleString()} 張
+                        </div>
+                      </td>
+
+                      {/* Base price */}
+                      <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-300">
+                        {formatPrice(item.base_close_price)}
+                      </td>
+
+                      {/* Cumulative Return */}
+                      <td className="py-3 px-3 text-right font-mono tabular-nums">
+                        <div
+                          className={`text-sm font-bold ${getTwColorClass(
+                            item.cumulative_return_pct
+                          )}`}
+                        >
+                          {formatSignedPct(item.cumulative_return_pct)}
+                        </div>
+                        {isProdigal && (
+                          <span className="inline-block mt-1 px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 text-[10px] font-sans font-semibold">
+                            🔥 浪子回頭觀察區
+                          </span>
+                        )}
+                      </td>
+
+                      {/* MA20 slope & BB */}
+                      <td className="py-3 px-4 text-right font-mono tabular-nums">
+                        <div className={getTwColorClass(item.ma20_slope)}>
+                          月斜 {formatSignedPct(item.ma20_slope, 2)}
+                        </div>
+                        <div className="text-[11px] text-slate-400">
+                          位階 {formatFixed(item.bb_position, 1)}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+}

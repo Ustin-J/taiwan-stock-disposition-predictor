@@ -1,0 +1,195 @@
+"use client";
+
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { AlertToast } from "@/components/AlertToast";
+import { DailyReportTab } from "@/components/DailyReportTab";
+import { DispositionsTab } from "@/components/DispositionsTab";
+import { ErrorBoundary } from "@/components/ErrorBoundary";
+import { PredictionsTab } from "@/components/PredictionsTab";
+import { StatsTab } from "@/components/StatsTab";
+import { TopNav, type ActiveTab } from "@/components/TopNav";
+import {
+  getAlerts,
+  markAlertRead,
+  markAllAlertsRead,
+  type DataSourceMode,
+} from "@/lib/api";
+import {
+  getSoundEnabled,
+  initAudioUnlockListener,
+  playNotificationChime,
+  setSoundEnabledStorage,
+  unlockAudioContext,
+} from "@/lib/sound";
+import type { AlertItem } from "@/types/api";
+
+export default function HomePage() {
+  const [activeTab, setActiveTab] = useState<ActiveTab>("predictions");
+  const [alerts, setAlerts] = useState<AlertItem[]>([]);
+  const [unreadCount, setUnreadCount] = useState<number>(0);
+  const [toasts, setToasts] = useState<AlertItem[]>([]);
+  const [dataSource, setDataSource] = useState<DataSourceMode>("live");
+  const [apiError, setApiError] = useState<string | null>(null);
+  const [forceMock, setForceMock] = useState<boolean>(false);
+  const [isMarketOpen, setIsMarketOpen] = useState<boolean>(false);
+  const [lastPolled, setLastPolled] = useState<string>("");
+  const [soundEnabled, setSoundEnabled] = useState<boolean>(true);
+  const seenAlertIdsRef = useRef<Set<number>>(new Set());
+  const initialAlertsLoadedRef = useRef<boolean>(false);
+  const soundEnabledRef = useRef<boolean>(true);
+
+  useEffect(() => {
+    const initialSound = getSoundEnabled();
+    setSoundEnabled(initialSound);
+    soundEnabledRef.current = initialSound;
+    return initAudioUnlockListener();
+  }, []);
+
+  const handleToggleSound = useCallback(() => {
+    setSoundEnabled((prev) => {
+      const next = !prev;
+      soundEnabledRef.current = next;
+      setSoundEnabledStorage(next);
+      if (next) {
+        unlockAudioContext();
+        playNotificationChime();
+      }
+      return next;
+    });
+  }, []);
+
+  const loadAlerts = useCallback(async () => {
+    try {
+      const res = await getAlerts({ limit: 50 });
+      const fetched = res.data.items || [];
+      if (!initialAlertsLoadedRef.current) {
+        fetched.forEach((a) => seenAlertIdsRef.current.add(a.id));
+        initialAlertsLoadedRef.current = true;
+      } else {
+        const fresh = fetched.filter((a) => !seenAlertIdsRef.current.has(a.id));
+        if (fresh.length > 0) {
+          fresh.forEach((a) => seenAlertIdsRef.current.add(a.id));
+          setToasts((t) => [...fresh, ...t].slice(0, 4));
+          if (soundEnabledRef.current) {
+            playNotificationChime();
+          }
+        }
+      }
+      setAlerts(fetched);
+      setUnreadCount(res.data.unread_count);
+      setDataSource("live");
+      setApiError(null);
+    } catch (err) {
+      setDataSource("error");
+      setApiError(err instanceof Error ? err.message : String(err));
+    }
+  }, []);
+
+  useEffect(() => {
+    loadAlerts();
+    const timer = setInterval(loadAlerts, 15000);
+    return () => clearInterval(timer);
+  }, [loadAlerts]);
+
+  const handleNewAlerts = useCallback((incoming: AlertItem[]) => {
+    if (!incoming || incoming.length === 0) return;
+    const fresh = incoming.filter((a) => !seenAlertIdsRef.current.has(a.id));
+    if (fresh.length === 0) return;
+    fresh.forEach((a) => seenAlertIdsRef.current.add(a.id));
+    setToasts((t) => [...fresh, ...t].slice(0, 4));
+    if (soundEnabledRef.current) {
+      playNotificationChime();
+    }
+    setAlerts((prev) => {
+      const existingIds = new Set(prev.map((a) => a.id));
+      const toPrepend = fresh.filter((a) => !existingIds.has(a.id));
+      if (toPrepend.length === 0) return prev;
+      setUnreadCount((c) => c + toPrepend.length);
+      return [...toPrepend, ...prev];
+    });
+  }, []);
+
+  const handleMarkRead = useCallback(
+    async (id: number) => {
+      const res = await markAlertRead(id, forceMock);
+      setAlerts((prev) =>
+        prev.map((a) => (a.id === id ? { ...a, is_read: true } : a))
+      );
+      if (res.source === "live") {
+        setUnreadCount(res.data.unread_count);
+      } else {
+        setUnreadCount((c) => Math.max(0, c - 1));
+      }
+    },
+    [forceMock]
+  );
+
+  const handleMarkAllRead = useCallback(async () => {
+    await markAllAlertsRead(forceMock);
+    setAlerts((prev) => prev.map((a) => ({ ...a, is_read: true })));
+    setUnreadCount(0);
+  }, [forceMock]);
+
+  const handleDismissToast = useCallback((id: number) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  return (
+    <ErrorBoundary>
+    <div className="min-h-screen flex flex-col bg-[#0B0E14]">
+      <TopNav
+        activeTab={activeTab}
+        onTabChange={setActiveTab}
+        alerts={alerts}
+        unreadCount={unreadCount}
+        onMarkRead={handleMarkRead}
+        onMarkAllRead={handleMarkAllRead}
+        dataSource={dataSource}
+        forceMock={forceMock}
+        onToggleForceMock={() => setForceMock((v) => !v)}
+        isMarketOpen={isMarketOpen}
+        lastPolled={lastPolled}
+        soundEnabled={soundEnabled}
+        onToggleSound={handleToggleSound}
+      />
+
+      <AlertToast toasts={toasts} onDismiss={handleDismissToast} />
+
+      <main className="flex-1 max-w-[1600px] w-full mx-auto px-4 sm:px-6 py-5">
+        {apiError && (
+          <div className="mb-4 px-4 py-3 rounded-lg bg-red-500/15 border border-red-500/40 text-red-300 text-xs font-mono">
+            ⚠️ 後端 API 連線或資料抓取錯誤：{apiError}
+          </div>
+        )}
+        {activeTab === "predictions" && (
+          <PredictionsTab
+            forceMock={forceMock}
+            onDataSourceChange={setDataSource}
+            onMarketOpenChange={setIsMarketOpen}
+            onNewAlerts={handleNewAlerts}
+            onLastPolledChange={setLastPolled}
+          />
+        )}
+        {activeTab === "dispositions" && (
+          <DispositionsTab
+            forceMock={forceMock}
+            onDataSourceChange={setDataSource}
+          />
+        )}
+        {activeTab === "daily-report" && (
+          <DailyReportTab
+            forceMock={forceMock}
+            onDataSourceChange={setDataSource}
+          />
+        )}
+        {activeTab === "stats" && (
+          <StatsTab
+            forceMock={forceMock}
+            onDataSourceChange={setDataSource}
+          />
+        )}
+      </main>
+    </div>
+    </ErrorBoundary>
+  );
+}

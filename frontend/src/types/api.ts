@@ -1,0 +1,247 @@
+export type MarketType = "ALL" | "TWSE" | "TPEX";
+export type PredictionRuleType = "ALL" | "CLAUSE_1" | "CONSECUTIVE" | "CUMULATIVE";
+export type PredictionSortBy = "days_asc" | "distance_asc" | "streak_desc" | "change_desc";
+
+export type DispositionInterval = "ALL" | "2" | "5" | "20";
+export type DispositionTotalDays = "ALL" | "5" | "7";
+export type OffenseTypeFilter = "ALL" | "初犯" | "累犯";
+export type DispositionSortBy =
+  | "cumulative_return_asc"
+  | "cumulative_return_desc"
+  | "remaining_days_asc"
+  | "remaining_days_desc"
+  | "volume_desc";
+
+export type StatusLight = "RED" | "YELLOW" | "GREEN";
+
+export type AlertType =
+  | "PRODIGAL_RETURN"
+  | "COMEBACK"
+  | "TINGPAI_REACHED"
+  | "UPCOMING_RELEASE"
+  | string;
+
+export interface PredictionItem {
+  stock_id: string;
+  stock_name: string;
+  market: "TWSE" | "TPEX" | string;
+  current_price: number;
+  change_pct: number;
+  volume_lots: number;
+  est_volume_lots: number;
+  turnover_rate: number;
+  attention_streak: number;
+  attention_clause1_streak: number;
+  attention_10d: number;
+  attention_30d: number;
+  days_to_disposition?: number;
+  is_official_tingpai?: boolean;
+  is_repeat_disposition?: boolean;
+  offense_type: "初犯" | "累犯" | string;
+  predicted_interval_min: number;
+  predicted_total_days?: number;
+  trigger_rule: string;
+  trigger_price: number;
+  distance_to_trigger_price_pct: number;
+  trigger_volume_lots: number;
+  trigger_turnover_rate: number;
+  is_tingpai_reached: boolean;
+  status_light: StatusLight;
+  ma20_slope: number;
+  bb_position: number;
+  updated_at: string;
+}
+
+export interface PredictionsResponse {
+  data_date: string;
+  is_market_open: boolean;
+  total: number;
+  items: PredictionItem[];
+}
+
+export interface DispositionItem {
+  stock_id: string;
+  stock_name: string;
+  market: "TWSE" | "TPEX" | string;
+  matching_interval_min: number;
+  offense_type: "初犯" | "累犯" | string;
+  start_date: string;
+  end_date: string;
+  total_days: number;
+  remaining_days: number;
+  elapsed_days?: number;
+  current_price: number;
+  daily_change_pct: number;
+  base_close_price: number;
+  cumulative_return_pct: number;
+  is_prodigal_zone: boolean;
+  ma20_slope: number;
+  bb_position: number;
+  volume_lots: number;
+  turnover_rate: number;
+  reason: string;
+  updated_at: string;
+}
+
+export interface DispositionsResponse {
+  data_date: string;
+  total: number;
+  items: DispositionItem[];
+}
+
+export interface DailyReportSummary {
+  new_dispositions_count: number;
+  upcoming_releases_count: number;
+  new_attentions_count: number;
+  triggered_alerts_count: number;
+}
+
+export interface NewDispositionItem {
+  stock_id: string;
+  stock_name: string;
+  market: "TWSE" | "TPEX" | string;
+  matching_interval_min: number;
+  offense_type: "初犯" | "累犯" | string;
+  start_date: string;
+  end_date: string;
+  base_close_price: number;
+  reason: string;
+}
+
+export interface UpcomingReleaseItem {
+  stock_id: string;
+  stock_name: string;
+  market: "TWSE" | "TPEX" | string;
+  matching_interval_min: number;
+  end_date: string;
+  remaining_days: number;
+  cumulative_return_pct: number;
+  current_price: number;
+}
+
+export interface NewAttentionItem {
+  stock_id: string;
+  stock_name: string;
+  market: "TWSE" | "TPEX" | string;
+  clause: string;
+  consecutive_days: number;
+  close_price: number;
+  change_pct: number;
+  turnover_rate: number;
+  reason: string;
+}
+
+export interface TriggeredAlertSummaryItem {
+  id: number;
+  stock_id: string;
+  stock_name: string;
+  alert_type: AlertType;
+  title: string;
+  message: string;
+  triggered_at: string;
+}
+
+export interface DailyReportResponse {
+  report_date: string;
+  summary: DailyReportSummary;
+  new_dispositions: NewDispositionItem[];
+  upcoming_releases: UpcomingReleaseItem[];
+  new_attentions: NewAttentionItem[];
+  triggered_alerts_summary: TriggeredAlertSummaryItem[];
+}
+
+export interface TimelineStatItem {
+  key: string;
+  label: string;
+  avg_return_pct: number;
+  red_k_prob_pct: number;
+  black_k_prob_pct: number;
+  avg_open_close_diff_pct: number;
+  sample_size: number;
+}
+
+export interface RecentCaseItem {
+  stock_id: string;
+  stock_name: string;
+  market: "TWSE" | "TPEX" | string;
+  matching_interval_min: number;
+  offense_type: "初犯" | "累犯" | string;
+  period: string;
+  pre_2d_pct: number | null;
+  pre_1d_pct: number | null;
+  disp_1d_pct: number | null;
+  disp_2d_pct: number | null;
+  disp_3d_pct: number | null;
+  disp_4d_pct: number | null;
+  disp_5d_pct: number | null;
+  disp_6d_pct: number | null;
+  disp_7d_pct: number | null;
+  disp_total_pct: number | null;
+  post_1d_pct: number | null;
+  post_2d_pct: number | null;
+}
+
+export interface DispositionStatsResponse {
+  filters: {
+    market: string;
+    interval: string;
+    offense_type: string;
+    lookback_days: number;
+  };
+  sample_count: number;
+  timeline_stats: TimelineStatItem[];
+  recent_cases: RecentCaseItem[];
+}
+
+export interface AlertItem {
+  id: number;
+  stock_id: string;
+  stock_name: string;
+  market: "TWSE" | "TPEX" | string;
+  alert_type: AlertType;
+  severity: "CRITICAL" | "HIGH" | "MEDIUM" | "INFO" | string;
+  title: string;
+  message: string;
+  trigger_value: number;
+  threshold_value: number;
+  triggered_at: string;
+  is_read: boolean;
+}
+
+export interface AlertsResponse {
+  unread_count: number;
+  items: AlertItem[];
+}
+
+export interface MarkAlertReadResponse {
+  id: number;
+  is_read: boolean;
+  unread_count: number;
+}
+
+export interface MarkAllAlertsReadResponse {
+  updated: number;
+  unread_count: number;
+}
+
+export interface RealtimeQuoteItem {
+  stock_id: string;
+  price: number;
+  change_pct: number;
+  volume_lots: number;
+  est_volume_lots: number;
+  is_tingpai_reached: boolean;
+}
+
+export interface RealtimeQuotesResponse {
+  is_market_open: boolean;
+  last_updated: string;
+  quotes: RealtimeQuoteItem[];
+  new_alerts: AlertItem[];
+}
+
+export interface HealthResponse {
+  status: string;
+  db: string;
+  scheduler: string;
+}

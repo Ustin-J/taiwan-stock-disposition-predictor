@@ -1,0 +1,248 @@
+"""Pydantic schemas matching docs/API_SPEC.md 100%."""
+
+from __future__ import annotations
+
+from typing import Any, Optional
+
+from pydantic import BaseModel
+
+
+# 1. GET /api/predictions
+class PredictionItem(BaseModel):
+    stock_id: str
+    stock_name: str
+    market: str
+    current_price: float
+    change_pct: float
+    volume_lots: int
+    est_volume_lots: int
+    turnover_rate: float
+    attention_streak: int
+    attention_clause1_streak: int
+    attention_10d: int
+    attention_30d: int
+    days_to_disposition: int = 1
+    is_official_tingpai: bool = False
+    is_repeat_disposition: bool = False
+    offense_type: str
+    predicted_interval_min: int
+    predicted_total_days: int = 5
+    trigger_rule: str
+    trigger_price: float
+    distance_to_trigger_price_pct: float
+    trigger_volume_lots: int
+    trigger_turnover_rate: float
+    is_tingpai_reached: bool
+    status_light: str
+    ma20_slope: Optional[float] = None
+    bb_position: Optional[float] = None
+    updated_at: str
+
+
+class PredictionsResponse(BaseModel):
+    data_date: str
+    is_market_open: bool
+    total: int
+    items: list[PredictionItem]
+
+
+# 2. GET /api/dispositions
+class DispositionItem(BaseModel):
+    stock_id: str
+    stock_name: str
+    market: str
+    matching_interval_min: int
+    offense_type: str
+    start_date: str
+    end_date: str
+    total_days: int
+    remaining_days: int
+    elapsed_days: int = 1
+    current_price: float
+    daily_change_pct: float
+    base_close_price: float
+    cumulative_return_pct: float
+    is_prodigal_zone: bool
+    ma20_slope: Optional[float] = None
+    bb_position: Optional[float] = None
+    volume_lots: int
+    turnover_rate: float
+    reason: str
+    updated_at: str
+
+
+class DispositionsResponse(BaseModel):
+    data_date: str
+    total: int
+    items: list[DispositionItem]
+
+
+# 3. GET /api/daily-report
+class DailyReportSummary(BaseModel):
+    new_dispositions_count: int
+    upcoming_releases_count: int
+    new_attentions_count: int
+    triggered_alerts_count: int
+
+
+class NewDispositionItem(BaseModel):
+    stock_id: str
+    stock_name: str
+    market: str
+    matching_interval_min: int
+    offense_type: str
+    start_date: str
+    end_date: str
+    base_close_price: Optional[float] = None
+    reason: str
+
+
+class UpcomingReleaseItem(BaseModel):
+    stock_id: str
+    stock_name: str
+    market: str
+    matching_interval_min: int
+    end_date: str
+    remaining_days: int
+    cumulative_return_pct: float
+    current_price: float
+
+
+class NewAttentionItem(BaseModel):
+    stock_id: str
+    stock_name: str
+    market: str
+    clause: str
+    consecutive_days: int
+    close_price: Optional[float] = None
+    change_pct: Optional[float] = None
+    turnover_rate: Optional[float] = None
+    reason: str
+
+
+class TriggeredAlertSummaryItem(BaseModel):
+    id: int
+    stock_id: str
+    stock_name: str
+    alert_type: str
+    title: str
+    message: str
+    triggered_at: str
+
+
+class DailyReportResponse(BaseModel):
+    report_date: str
+    summary: DailyReportSummary
+    new_dispositions: list[NewDispositionItem]
+    upcoming_releases: list[UpcomingReleaseItem]
+    new_attentions: list[NewAttentionItem]
+    triggered_alerts_summary: list[TriggeredAlertSummaryItem]
+
+
+# 4. GET /api/stats/disposition-performance
+class StatsFilters(BaseModel):
+    market: str
+    interval: str
+    offense_type: str
+    total_days: str = "ALL"
+    lookback_days: int
+
+
+class TimelineStatItem(BaseModel):
+    key: str
+    label: str
+    avg_return_pct: float
+    red_k_prob_pct: float
+    black_k_prob_pct: float
+    avg_open_close_diff_pct: float
+    sample_size: int
+
+
+class RecentCaseItem(BaseModel):
+    stock_id: str
+    stock_name: str
+    market: str
+    matching_interval_min: int
+    offense_type: str
+    period: str
+    pre_2d_pct: Optional[float] = None
+    pre_1d_pct: Optional[float] = None
+    disp_1d_pct: Optional[float] = None
+    disp_2d_pct: Optional[float] = None
+    disp_3d_pct: Optional[float] = None
+    disp_4d_pct: Optional[float] = None
+    disp_5d_pct: Optional[float] = None
+    disp_6d_pct: Optional[float] = None
+    disp_7d_pct: Optional[float] = None
+    disp_total_pct: Optional[float] = None
+    post_1d_pct: Optional[float] = None
+    post_2d_pct: Optional[float] = None
+
+
+class DispositionPerformanceResponse(BaseModel):
+    filters: StatsFilters
+    sample_count: int
+    timeline_stats: list[TimelineStatItem]
+    recent_cases: list[RecentCaseItem]
+
+
+# 5. Alerts
+class AlertItem(BaseModel):
+    id: int
+    stock_id: str
+    stock_name: str
+    market: str
+    alert_type: str
+    severity: str
+    title: str
+    message: str
+    trigger_value: Optional[float] = None
+    threshold_value: Optional[float] = None
+    triggered_at: str
+    is_read: bool
+
+
+class AlertsResponse(BaseModel):
+    unread_count: int
+    items: list[AlertItem]
+
+
+class AlertReadResponse(BaseModel):
+    id: int
+    is_read: bool
+    unread_count: int
+
+
+class AlertReadAllResponse(BaseModel):
+    updated: int
+    unread_count: int
+
+
+# 6. Realtime Quotes
+class RealtimeQuoteItem(BaseModel):
+    stock_id: str
+    price: float
+    change_pct: float
+    volume_lots: int
+    est_volume_lots: int
+    is_tingpai_reached: bool
+
+
+class RealtimeQuotesResponse(BaseModel):
+    is_market_open: bool
+    last_updated: str
+    quotes: list[RealtimeQuoteItem]
+    new_alerts: list[AlertItem]
+
+
+# 7. Health & Admin
+class HealthResponse(BaseModel):
+    status: str
+    db: str
+    scheduler: str
+
+
+class AdminSyncResponse(BaseModel):
+    status: str
+    synced_at: str
+    details: dict[str, Any]
