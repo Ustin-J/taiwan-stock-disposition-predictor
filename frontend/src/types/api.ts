@@ -21,6 +21,14 @@ export type AlertType =
   | "UPCOMING_RELEASE"
   | string;
 
+export interface TradingFlags {
+  margin_buy: boolean;
+  margin_sell: boolean;
+  day_trade: boolean;
+  stock_future: boolean;
+  future_name?: string | null;
+}
+
 export interface PredictionItem {
   stock_id: string;
   stock_name: string;
@@ -35,6 +43,9 @@ export interface PredictionItem {
   attention_10d: number;
   attention_30d: number;
   days_to_disposition?: number;
+  is_upcoming_disposition?: boolean;
+  disposition_start_date?: string | null;
+  disposition_end_date?: string | null;
   is_official_tingpai?: boolean;
   is_repeat_disposition?: boolean;
   offense_type: "初犯" | "累犯" | string;
@@ -49,6 +60,7 @@ export interface PredictionItem {
   status_light: StatusLight;
   ma20_slope: number;
   bb_position: number;
+  trading_flags?: TradingFlags | null;
   updated_at: string;
 }
 
@@ -80,6 +92,7 @@ export interface DispositionItem {
   volume_lots: number;
   turnover_rate: number;
   reason: string;
+  trading_flags?: TradingFlags | null;
   updated_at: string;
 }
 
@@ -106,6 +119,7 @@ export interface NewDispositionItem {
   end_date: string;
   base_close_price: number;
   reason: string;
+  trading_flags?: TradingFlags | null;
 }
 
 export interface UpcomingReleaseItem {
@@ -117,6 +131,7 @@ export interface UpcomingReleaseItem {
   remaining_days: number;
   cumulative_return_pct: number;
   current_price: number;
+  trading_flags?: TradingFlags | null;
 }
 
 export interface NewAttentionItem {
@@ -129,6 +144,7 @@ export interface NewAttentionItem {
   change_pct: number;
   turnover_rate: number;
   reason: string;
+  trading_flags?: TradingFlags | null;
 }
 
 export interface TriggeredAlertSummaryItem {

@@ -7,6 +7,14 @@ from typing import Any, Optional
 from pydantic import BaseModel
 
 
+class TradingFlags(BaseModel):
+    margin_buy: bool = False
+    margin_sell: bool = False
+    day_trade: bool = False
+    stock_future: bool = False
+    future_name: Optional[str] = None
+
+
 # 1. GET /api/predictions
 class PredictionItem(BaseModel):
     stock_id: str
@@ -22,6 +30,9 @@ class PredictionItem(BaseModel):
     attention_10d: int
     attention_30d: int
     days_to_disposition: int = 1
+    is_upcoming_disposition: bool = False
+    disposition_start_date: Optional[str] = None
+    disposition_end_date: Optional[str] = None
     is_official_tingpai: bool = False
     is_repeat_disposition: bool = False
     offense_type: str
@@ -36,6 +47,7 @@ class PredictionItem(BaseModel):
     status_light: str
     ma20_slope: Optional[float] = None
     bb_position: Optional[float] = None
+    trading_flags: Optional[TradingFlags] = None
     updated_at: str
 
 
@@ -68,6 +80,7 @@ class DispositionItem(BaseModel):
     volume_lots: int
     turnover_rate: float
     reason: str
+    trading_flags: Optional[TradingFlags] = None
     updated_at: str
 
 
@@ -95,6 +108,7 @@ class NewDispositionItem(BaseModel):
     end_date: str
     base_close_price: Optional[float] = None
     reason: str
+    trading_flags: Optional[TradingFlags] = None
 
 
 class UpcomingReleaseItem(BaseModel):
@@ -106,6 +120,7 @@ class UpcomingReleaseItem(BaseModel):
     remaining_days: int
     cumulative_return_pct: float
     current_price: float
+    trading_flags: Optional[TradingFlags] = None
 
 
 class NewAttentionItem(BaseModel):
@@ -118,6 +133,7 @@ class NewAttentionItem(BaseModel):
     change_pct: Optional[float] = None
     turnover_rate: Optional[float] = None
     reason: str
+    trading_flags: Optional[TradingFlags] = None
 
 
 class TriggeredAlertSummaryItem(BaseModel):

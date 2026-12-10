@@ -9,6 +9,7 @@ import {
   Unlock,
 } from "lucide-react";
 import { getDailyReport } from "@/lib/api";
+import { TradingFlagBadges } from "@/components/TradingFlagBadges";
 import type { DataSourceMode } from "@/lib/api";
 import {
   formatFixed,
@@ -164,16 +165,17 @@ export function DailyReportTab({
               report.new_dispositions.map((item) => (
                 <div key={item.stock_id} className="p-4 hover:bg-[#181D29]">
                   <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-1.5 flex-wrap">
                       <span className="font-bold text-slate-100 text-sm">
                         {item.stock_name}
                       </span>
                       <span className="font-mono text-xs text-slate-400">
                         {item.stock_id}
                       </span>
-                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700">
+                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700 leading-none">
                         {formatMarketLabel(item.market)}
                       </span>
+                      <TradingFlagBadges flags={item.trading_flags} />
                     </div>
                     <div className="flex items-center gap-1.5">
                       <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-400 border border-amber-500/30 font-mono text-[11px]">
@@ -220,16 +222,17 @@ export function DailyReportTab({
                   className="p-4 hover:bg-[#181D29] flex items-center justify-between gap-3"
                 >
                   <div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-1.5 flex-wrap">
                       <span className="font-bold text-slate-100 text-sm">
                         {item.stock_name}
                       </span>
                       <span className="font-mono text-xs text-slate-400">
                         {item.stock_id}
                       </span>
-                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700">
+                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700 leading-none">
                         {formatMarketLabel(item.market)} · {item.matching_interval_min}分盤
                       </span>
+                      <TradingFlagBadges flags={item.trading_flags} />
                     </div>
                     <div className="mt-1 text-xs text-slate-400 font-mono">
                       出關日：{item.end_date}（剩 {item.remaining_days} 天）
@@ -281,15 +284,18 @@ export function DailyReportTab({
               {report.new_attentions.map((item) => (
                 <tr key={item.stock_id} className="hover:bg-[#181D29]">
                   <td className="py-2.5 px-4">
-                    <span className="font-bold text-slate-100">
-                      {item.stock_name}
-                    </span>{" "}
-                    <span className="font-mono text-slate-400">
-                      {item.stock_id}
-                    </span>{" "}
-                    <span className="text-[10px] px-1 py-0.5 rounded bg-slate-800 text-slate-400">
-                      {formatMarketLabel(item.market)}
-                    </span>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="font-bold text-slate-100">
+                        {item.stock_name}
+                      </span>
+                      <span className="font-mono text-slate-400">
+                        {item.stock_id}
+                      </span>
+                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700 leading-none">
+                        {formatMarketLabel(item.market)}
+                      </span>
+                      <TradingFlagBadges flags={item.trading_flags} />
+                    </div>
                   </td>
                   <td className="py-2.5 px-3">
                     <span className="px-2 py-0.5 rounded bg-amber-500/15 text-amber-400 border border-amber-500/30 text-[11px]">

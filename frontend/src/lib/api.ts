@@ -93,6 +93,14 @@ export async function getPredictions(params: {
   return { data, source: "live" };
 }
 
+export async function refreshPredictions(): Promise<{ status: string; throttled?: boolean }> {
+  return fetchJsonWithTimeout<{ status: string; throttled?: boolean }>(
+    "/api/predictions/refresh",
+    { method: "POST" },
+    20000
+  );
+}
+
 export async function getDispositions(params: {
   market?: MarketType;
   interval?: DispositionInterval;

@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { Flame, Search } from "lucide-react";
 import { getDispositions } from "@/lib/api";
+import { TradingFlagBadges } from "@/components/TradingFlagBadges";
 import type { DataSourceMode } from "@/lib/api";
 import {
   formatFixed,
@@ -236,17 +237,18 @@ export function DispositionsTab({
                       }`}
                     >
                       {/* Stock */}
-                      <td className="py-3 px-4 sticky left-0 z-10 bg-[#12161F] whitespace-nowrap">
-                        <div className="flex items-center gap-2">
-                          <span className="font-bold text-slate-100 text-sm">
+                      <td className="py-3 px-4 sticky left-0 z-10 bg-[#12161F]">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="font-bold text-slate-100 text-sm whitespace-nowrap">
                             {item.stock_name}
                           </span>
-                          <span className="font-mono text-slate-400">
+                          <span className="font-mono text-slate-400 whitespace-nowrap">
                             {item.stock_id}
                           </span>
-                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700">
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700 leading-none">
                             {formatMarketLabel(item.market)}
                           </span>
+                          <TradingFlagBadges flags={item.trading_flags} />
                         </div>
                         <div className="text-[11px] text-slate-500 mt-0.5 max-w-xs truncate" title={item.reason}>
                           {item.reason}

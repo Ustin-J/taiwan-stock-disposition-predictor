@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
+import time as pytime
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, AsyncGenerator, Optional
 
@@ -13,6 +15,7 @@ from sqlalchemy import desc, func, select, text, update
 from sqlalchemy.orm import Session
 
 from backend.api.auth import require_auth
+from backend.crawler.trading_flags import get_trading_flags
 from backend.api.schemas import (
     AdminSyncResponse,
     AlertReadAllResponse,
@@ -33,6 +36,10 @@ from backend.engine.stats_engine import compute_disposition_performance
 from backend.engine.tingpai import evaluate_predictions, is_taiwan_market_open
 
 TZ_TAIPEI = timezone(timedelta(hours=8))
+
+_REFRESH_LOCK = threading.Lock()
+_LAST_REFRESH_TS = 0.0
+_REFRESH_COOLDOWN_SEC = 30.0
 
 public_router = APIRouter(prefix="/api")
 router = APIRouter(prefix="/api", dependencies=[Depends(require_auth)])
@@ -104,6 +111,32 @@ def get_predictions(
         sort_by=sort_by,
         show_all=show_all,
     )
+
+
+@router.post("/predictions/refresh")
+def refresh_predictions_announcements(db: Session = Depends(get_db)) -> dict[str, Any]:
+    """Manually refresh TWSE/TPEx disposition & warning announcements (30s throttle)."""
+    global _LAST_REFRESH_TS
+    now_ts = pytime.monotonic()
+    with _REFRESH_LOCK:
+        elapsed = now_ts - _LAST_REFRESH_TS
+        if _LAST_REFRESH_TS > 0 and elapsed < _REFRESH_COOLDOWN_SEC:
+            return {
+                "status": "throttled",
+                "retry_after_sec": round(_REFRESH_COOLDOWN_SEC - elapsed, 1),
+                "synced_at": _taipei_now_iso(),
+            }
+        _LAST_REFRESH_TS = now_ts
+
+    from backend.crawler.scheduler import run_announcement_sync
+
+    details = run_announcement_sync(db=db)
+    return {
+        "status": "ok",
+        "throttled": False,
+        "synced_at": _taipei_now_iso(),
+        "details": details,
+    }
 
 
 # 2. GET /api/dispositions
@@ -199,6 +232,7 @@ def get_dispositions(
                 "volume_lots": volume_lots,
                 "turnover_rate": float(latest_q.turnover_rate or 0.0) if latest_q else 0.0,
                 "reason": d.reason,
+                "trading_flags": get_trading_flags(d.stock_id),
                 "updated_at": _taipei_now_iso(),
             }
         )
@@ -235,7 +269,9 @@ def get_daily_report(
     else:
         latest_att = db.scalar(select(AttentionHistory.announce_date).order_by(desc(AttentionHistory.announce_date)).limit(1))
         latest_q = db.scalar(select(DailyQuote.trade_date).order_by(desc(DailyQuote.trade_date)).limit(1))
-        report_date = latest_att or latest_q or datetime.now(TZ_TAIPEI).date()
+        latest_disp = db.scalar(select(DispositionHistory.announce_date).order_by(desc(DispositionHistory.announce_date)).limit(1))
+        candidates = [d for d in (latest_att, latest_q, latest_disp) if d is not None]
+        report_date = max(candidates) if candidates else datetime.now(TZ_TAIPEI).date()
 
     # 1. New dispositions announced on report_date
     new_disps = list(
@@ -256,6 +292,7 @@ def get_daily_report(
             "end_date": d.end_date.isoformat(),
             "base_close_price": d.base_close_price,
             "reason": d.reason,
+            "trading_flags": get_trading_flags(d.stock_id),
         }
         for d in new_disps
     ]
@@ -285,6 +322,7 @@ def get_daily_report(
                     "remaining_days": rem,
                     "cumulative_return_pct": cum_ret,
                     "current_price": round(curr_p, 2),
+                    "trading_flags": get_trading_flags(d.stock_id),
                 }
             )
     upcoming_releases_list.sort(key=lambda x: x["remaining_days"])
@@ -308,6 +346,7 @@ def get_daily_report(
             "change_pct": a.change_pct,
             "turnover_rate": a.turnover_rate,
             "reason": a.reason,
+            "trading_flags": get_trading_flags(a.stock_id),
         }
         for a in attentions
     ]

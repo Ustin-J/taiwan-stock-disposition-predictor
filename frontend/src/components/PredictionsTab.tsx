@@ -8,7 +8,8 @@ import {
   RefreshCw,
   Search,
 } from "lucide-react";
-import { getPredictions, getRealtimeQuotes } from "@/lib/api";
+import { getPredictions, getRealtimeQuotes, refreshPredictions } from "@/lib/api";
+import { TradingFlagBadges } from "@/components/TradingFlagBadges";
 import type { DataSourceMode } from "@/lib/api";
 import {
   formatFixed,
@@ -51,6 +52,7 @@ export function PredictionsTab({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [polling, setPolling] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [lastPolled, setLastPolled] = useState<string>("");
 
   const fetchPredictions = useCallback(async () => {
@@ -78,6 +80,16 @@ export function PredictionsTab({
       setLoading(false);
     }
   }, [market, ruleType, sortBy, showAll, search, onDataSourceChange, onMarketOpenChange, onLastPolledChange]);
+
+  const handleManualRefresh = useCallback(async () => {
+    setRefreshing(true);
+    try {
+      await refreshPredictions().catch(() => {});
+      await fetchPredictions();
+    } finally {
+      setRefreshing(false);
+    }
+  }, [fetchPredictions]);
 
   useEffect(() => {
     fetchPredictions();
@@ -261,11 +273,13 @@ export function PredictionsTab({
             </button>
             <span className="text-slate-700">|</span>
             <button
-              onClick={pollRealtime}
-              className="text-slate-400 hover:text-amber-400 cursor-pointer"
-              title="立即更新即時報價"
+              onClick={handleManualRefresh}
+              disabled={refreshing}
+              className="flex items-center gap-1 text-slate-400 hover:text-amber-400 cursor-pointer disabled:opacity-50"
+              title="手動重新抓取官方最新處置與注意公告"
             >
-              <RefreshCw className="w-3.5 h-3.5" />
+              <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? "animate-spin text-amber-400" : ""}`} />
+              <span className="hidden sm:inline text-[11px]">更新公告</span>
             </button>
           </div>
         </div>
@@ -331,17 +345,18 @@ export function PredictionsTab({
                       }`}
                     >
                       {/* Stock */}
-                      <td className="py-3 px-4 sticky left-0 z-10 bg-[#12161F] whitespace-nowrap">
-                        <div className="flex items-center gap-2">
-                          <span className="font-bold text-slate-100 text-sm">
+                      <td className="py-3 px-4 sticky left-0 z-10 bg-[#12161F]">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="font-bold text-slate-100 text-sm whitespace-nowrap">
                             {item.stock_name}
                           </span>
-                          <span className="font-mono text-slate-400">
+                          <span className="font-mono text-slate-400 whitespace-nowrap">
                             {item.stock_id}
                           </span>
-                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700">
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700 leading-none">
                             {formatMarketLabel(item.market)}
                           </span>
+                          <TradingFlagBadges flags={item.trading_flags} />
                         </div>
                         <div className="text-[11px] text-slate-500 mt-0.5">
                           {item.trigger_rule}
@@ -440,43 +455,63 @@ export function PredictionsTab({
 
                       {/* Status Light & Days to Disposition */}
                       <td className="py-3 px-4 space-y-1.5">
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          {item.is_official_tingpai && (
-                            <span className="inline-block px-1.5 py-0.5 rounded bg-red-500/25 text-red-300 border border-red-500/40 text-[10px] font-bold">
-                              官方聽牌
-                            </span>
-                          )}
-                          {(() => {
-                            const d = item.days_to_disposition ?? 1;
-                            const label = `最快 ${d} 日後${item.is_repeat_disposition ? "再次處置" : "進入處置"}`;
-                            const cls =
-                              d === 1
-                                ? "bg-red-500/15 text-red-400 border-red-500/30 font-semibold"
-                                : d === 2
-                                  ? "bg-amber-500/15 text-amber-400 border-amber-500/30 font-medium"
-                                  : "bg-slate-800 text-slate-300 border-slate-700";
-                            return (
-                              <span className={`inline-block px-2 py-0.5 rounded border text-[11px] ${cls}`}>
-                                {label}
+                        {item.is_upcoming_disposition ? (
+                          <>
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="inline-block px-1.5 py-0.5 rounded bg-red-600/30 text-red-200 border border-red-500/60 text-[10px] font-bold">
+                                官方已公告
                               </span>
-                            );
-                          })()}
-                        </div>
-                        {isRed ? (
-                          <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-red-500/20 border border-red-500/40 text-red-400 text-xs font-semibold">
-                            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                            <span>⚠️ 盤中已達處置標準</span>
-                          </div>
-                        ) : isYellow ? (
-                          <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-amber-500/15 border border-amber-500/30 text-amber-400 text-xs font-medium">
-                            <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse" />
-                            <span>警戒 (3%內)</span>
-                          </div>
+                              <span className="inline-block px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40 text-[11px] font-semibold">
+                                明日進入處置
+                              </span>
+                            </div>
+                            {item.disposition_start_date && item.disposition_end_date && (
+                              <div className="text-[11px] font-mono text-amber-300/90">
+                                處置期間 {item.disposition_start_date.slice(5).replace("-", "/")} - {item.disposition_end_date.slice(5).replace("-", "/")}
+                              </div>
+                            )}
+                          </>
                         ) : (
-                          <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-xs font-medium">
-                            <span className="w-2 h-2 rounded-full bg-emerald-400" />
-                            <span>追蹤觀察</span>
-                          </div>
+                          <>
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              {item.is_official_tingpai && (
+                                <span className="inline-block px-1.5 py-0.5 rounded bg-red-500/25 text-red-300 border border-red-500/40 text-[10px] font-bold">
+                                  官方聽牌
+                                </span>
+                              )}
+                              {(() => {
+                                const d = item.days_to_disposition ?? 1;
+                                const label = `最快 ${d} 日後${item.is_repeat_disposition ? "再次處置" : "進入處置"}`;
+                                const cls =
+                                  d === 1
+                                    ? "bg-red-500/15 text-red-400 border-red-500/30 font-semibold"
+                                    : d === 2
+                                      ? "bg-amber-500/15 text-amber-400 border-amber-500/30 font-medium"
+                                      : "bg-slate-800 text-slate-300 border-slate-700";
+                                return (
+                                  <span className={`inline-block px-2 py-0.5 rounded border text-[11px] ${cls}`}>
+                                    {label}
+                                  </span>
+                                );
+                              })()}
+                            </div>
+                            {isRed ? (
+                              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-red-500/20 border border-red-500/40 text-red-400 text-xs font-semibold">
+                                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                                <span>⚠️ 盤中已達處置標準</span>
+                              </div>
+                            ) : isYellow ? (
+                              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-amber-500/15 border border-amber-500/30 text-amber-400 text-xs font-medium">
+                                <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse" />
+                                <span>警戒 (3%內)</span>
+                              </div>
+                            ) : (
+                              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-xs font-medium">
+                                <span className="w-2 h-2 rounded-full bg-emerald-400" />
+                                <span>追蹤觀察</span>
+                              </div>
+                            )}
+                          </>
                         )}
                       </td>
                     </tr>

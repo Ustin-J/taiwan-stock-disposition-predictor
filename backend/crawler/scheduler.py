@@ -74,8 +74,53 @@ def run_daily_sync(
             session.close()
 
 
+def run_announcement_sync(
+    db: Optional[Session] = None, target_date: Optional[date] = None
+) -> dict[str, Any]:
+    """Lightweight sync for 17:00-21:00 post-market announcements & manual refresh."""
+    from backend.engine.alerts_engine import evaluate_all_alerts
+    from backend.engine.tingpai import invalidate_official_tingpai_cache
+
+    owns_session = db is None
+    session = db if db is not None else SessionLocal()
+    eff_date = target_date or datetime.now(TAIPEI_TZ).date()
+    att_lookback_start = eff_date - timedelta(days=10)
+    disp_lookback_start = eff_date - timedelta(days=20)
+
+    try:
+        invalidate_official_tingpai_cache()
+        twse = TWSECrawler(rate_limit_sec=0.3)
+        tpex = TPExCrawler(rate_limit_sec=0.3)
+
+        attentions = twse.fetch_attention_notices(att_lookback_start, eff_date) + (
+            tpex.fetch_attention_notices(att_lookback_start, eff_date)
+        )
+        attentions_saved = bulk_upsert_attention_history(session, attentions)
+
+        dispositions = twse.fetch_dispositions(disp_lookback_start, eff_date) + (
+            tpex.fetch_dispositions(disp_lookback_start, eff_date)
+        )
+        dispositions_saved = bulk_upsert_disposition_history(session, dispositions)
+
+        refresh_disposition_active_flags(session, eff_date)
+        populate_disposition_base_prices(session)
+        new_alerts = evaluate_all_alerts(session)
+
+        result = {
+            "sync_date": eff_date.isoformat(),
+            "attentions_saved": attentions_saved,
+            "dispositions_saved": dispositions_saved,
+            "new_alerts": len(new_alerts),
+        }
+        logger.info("Announcement sync completed: %s", result)
+        return result
+    finally:
+        if owns_session:
+            session.close()
+
+
 def start_scheduler() -> BackgroundScheduler:
-    """Start the singleton APScheduler with daily 14:30 Asia/Taipei post-market job."""
+    """Start the singleton APScheduler with daily 14:30 & 17:00-21:00 5-min jobs."""
     global _scheduler
     if _scheduler is not None and _scheduler.running:
         return _scheduler
@@ -90,9 +135,42 @@ def start_scheduler() -> BackgroundScheduler:
         name="TWSE/TPEx Daily Post-Market Sync (14:30 Asia/Taipei)",
         replace_existing=True,
     )
+    scheduler.add_job(
+        run_announcement_sync,
+        trigger=CronTrigger(
+            day_of_week="mon-fri",
+            hour="17-21",
+            minute="*/5",
+            timezone="Asia/Taipei",
+        ),
+        id="post_market_announcement_poll",
+        name="TWSE/TPEx 17:00-21:00 Announcement Poll (Every 5 min)",
+        replace_existing=True,
+    )
+
+    from backend.crawler.trading_flags import refresh_trading_flags
+
+    scheduler.add_job(
+        refresh_trading_flags,
+        trigger=CronTrigger(
+            day_of_week="mon-fri", hour=8, minute=30, timezone="Asia/Taipei"
+        ),
+        id="trading_flags_pre_market",
+        name="Trading Flags Pre-Market Refresh (08:30 Asia/Taipei)",
+        replace_existing=True,
+    )
+    scheduler.add_job(
+        refresh_trading_flags,
+        trigger=CronTrigger(
+            day_of_week="mon-fri", hour=18, minute=30, timezone="Asia/Taipei"
+        ),
+        id="trading_flags_post_market",
+        name="Trading Flags Post-Market Refresh (18:30 Asia/Taipei)",
+        replace_existing=True,
+    )
     scheduler.start()
     _scheduler = scheduler
-    logger.info("APScheduler started (daily sync at 14:30 Asia/Taipei).")
+    logger.info("APScheduler started (14:30 daily sync + 17:00-21:00 5-min announcement poll).")
     return scheduler
 
 

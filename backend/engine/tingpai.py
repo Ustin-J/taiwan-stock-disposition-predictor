@@ -12,6 +12,7 @@ from sqlalchemy import desc, select
 from sqlalchemy.orm import Session
 
 from backend.crawler.tpex import TPExCrawler
+from backend.crawler.trading_flags import get_trading_flags
 from backend.crawler.twse import TWSECrawler
 from backend.db.models import AttentionHistory, DailyQuote, DispositionHistory
 
@@ -33,6 +34,13 @@ def is_taiwan_market_open(now: Optional[datetime] = None) -> bool:
         return False
     hhmm = dt.hour * 100 + dt.minute
     return 900 <= hhmm <= 1330
+
+
+def invalidate_official_tingpai_cache() -> None:
+    """Clear the cached official TWSE/TPEx cumulative warning map."""
+    global _OFFICIAL_CACHE
+    with _OFFICIAL_LOCK:
+        _OFFICIAL_CACHE = (0.0, {})
 
 
 def _get_official_tingpai_map() -> dict[str, dict[str, Any]]:
@@ -135,7 +143,8 @@ def evaluate_predictions(
     show_all: bool = False,
     realtime_overrides: Optional[dict[str, dict[str, Any]]] = None,
 ) -> dict[str, Any]:
-    """Compute tingpai predictions using official notetrans/warning + Clauses 1-8 only."""
+    """Compute tingpai predictions + merge official upcoming dispositions (start_date > today)."""
+    today_tw = datetime.now(TZ_TAIPEI).date()
     trading_dates = list(
         db.scalars(
             select(DailyQuote.trade_date).distinct().order_by(DailyQuote.trade_date.asc())
@@ -147,7 +156,7 @@ def evaluate_predictions(
         .order_by(desc(AttentionHistory.announce_date))
         .limit(1)
     )
-    data_date = latest_att_date or latest_quote_date or datetime.now(TZ_TAIPEI).date()
+    data_date = latest_att_date or latest_quote_date or today_tw
 
     cal_dates = [d for d in trading_dates if d <= data_date]
     if not cal_dates or cal_dates[-1] < data_date:
@@ -163,10 +172,25 @@ def evaluate_predictions(
 
     official_tingpai_map = _get_official_tingpai_map()
 
-    # Load latest disposition start_date per stock (attentions before start_date are reset)
+    # Upcoming dispositions officially announced (start_date > today_tw)
+    upcoming_disps = list(
+        db.scalars(
+            select(DispositionHistory)
+            .where(DispositionHistory.start_date > today_tw)
+            .order_by(DispositionHistory.start_date.asc(), DispositionHistory.stock_id.asc())
+        ).all()
+    )
+    upcoming_disp_map: dict[str, DispositionHistory] = {}
+    for ud in upcoming_disps:
+        if ud.stock_id not in upcoming_disp_map:
+            upcoming_disp_map[ud.stock_id] = ud
+
+    # Load latest disposition start_date per stock (only count already-started/past dispositions for reset)
     latest_disp_start: dict[str, date] = {}
     for disp in db.scalars(
-        select(DispositionHistory).order_by(desc(DispositionHistory.start_date))
+        select(DispositionHistory)
+        .where(DispositionHistory.start_date <= today_tw)
+        .order_by(desc(DispositionHistory.start_date))
     ).all():
         if disp.stock_id not in latest_disp_start:
             latest_disp_start[disp.stock_id] = disp.start_date
@@ -197,27 +221,41 @@ def evaluate_predictions(
         if row.announce_date not in per_stock:
             per_stock[row.announce_date] = row
 
-    candidate_ids = set(att_by_stock_date.keys()) | set(official_tingpai_map.keys())
+    candidate_ids = (
+        set(att_by_stock_date.keys())
+        | set(official_tingpai_map.keys())
+        | set(upcoming_disp_map.keys())
+    )
     items: list[dict[str, Any]] = []
     overrides = realtime_overrides or {}
     search_lower = search.strip().lower()
 
     for stock_id in candidate_ids:
+        upcoming_disp = upcoming_disp_map.get(stock_id)
+        is_upcoming = upcoming_disp is not None
         official_info = official_tingpai_map.get(stock_id)
-        is_official = official_info is not None
+        is_official = (official_info is not None) and not is_upcoming
         date_map = att_by_stock_date.get(stock_id, {})
         sorted_dates = sorted(date_map.keys(), reverse=True)
         latest_att = date_map[sorted_dates[0]] if sorted_dates else None
 
         stock_name = (
-            official_info["stock_name"]
-            if official_info
-            else (latest_att.stock_name if latest_att else stock_id)
+            upcoming_disp.stock_name
+            if upcoming_disp
+            else (
+                official_info["stock_name"]
+                if official_info
+                else (latest_att.stock_name if latest_att else stock_id)
+            )
         )
         stock_market = (
-            official_info["market"]
-            if official_info
-            else (latest_att.market if latest_att else "TWSE")
+            upcoming_disp.market
+            if upcoming_disp
+            else (
+                official_info["market"]
+                if official_info
+                else (latest_att.market if latest_att else "TWSE")
+            )
         )
 
         if market != "ALL" and stock_market != market:
@@ -230,7 +268,7 @@ def evaluate_predictions(
             continue
 
         distinct_9d = sum(1 for d in date_map if d in win_9d_dates)
-        if not is_official and distinct_9d == 0:
+        if not is_upcoming and not is_official and distinct_9d == 0:
             continue
 
         if win_29d_dates is not None:
@@ -263,8 +301,8 @@ def evaluate_predictions(
                 else:
                     break
 
-        # Active disposition filter: exclude unless official tingpai or Clause 1 streak >= 2
-        if stock_id in active_disp_ids and not is_official and clause1_streak < 2:
+        # Active disposition filter: exclude unless upcoming, official tingpai, or Clause 1 streak >= 2
+        if stock_id in active_disp_ids and not is_upcoming and not is_official and clause1_streak < 2:
             continue
 
         d_clause1 = max(1, 3 - clause1_streak) if clause1_streak >= 1 else 99
@@ -273,18 +311,21 @@ def evaluate_predictions(
         d_30d = max(1, 12 - distinct_29d)
         computed_days = min(d_clause1, d_consec, d_10d, d_30d)
 
-        if is_official:
+        if is_upcoming or is_official:
             days_to_disposition = 1
         else:
             # Non-official stocks that didn't appear in official notetrans/warning are at least 2 days out
             days_to_disposition = max(2, computed_days)
 
-        if not show_all and days_to_disposition > 3:
+        if not show_all and not is_upcoming and days_to_disposition > 3:
             continue
 
         matched_rules: list[str] = []
         rule_tags: set[str] = set()
-        if is_official and official_info and official_info.get("warning_text"):
+        if is_upcoming and upcoming_disp:
+            matched_rules.append(upcoming_disp.reason or "官方已公告處置")
+            rule_tags.add("CLAUSE_1")
+        elif is_official and official_info and official_info.get("warning_text"):
             matched_rules.append(official_info["warning_text"])
             rule_tags.add("CUMULATIVE")
         if clause1_streak >= 1 and d_clause1 == computed_days:
@@ -372,17 +413,25 @@ def evaluate_predictions(
             )
         )
 
-        if is_tingpai_reached:
+        if is_upcoming:
+            status_light = "RED"
+        elif is_tingpai_reached:
             status_light = "RED"
         elif days_to_disposition == 1 or distance_pct <= 3.0:
             status_light = "YELLOW"
         else:
             status_light = "GREEN"
 
-        offense_type, predicted_interval_min, predicted_total_days = _classify_offense(
-            db, stock_id, data_date
-        )
-        is_repeat = (stock_id in active_disp_ids) or (offense_type == "累犯")
+        if is_upcoming and upcoming_disp:
+            offense_type = upcoming_disp.offense_type
+            predicted_interval_min = upcoming_disp.matching_interval_min
+            predicted_total_days = upcoming_disp.total_days
+            is_repeat = offense_type == "累犯"
+        else:
+            offense_type, predicted_interval_min, predicted_total_days = _classify_offense(
+                db, stock_id, data_date
+            )
+            is_repeat = (stock_id in active_disp_ids) or (offense_type == "累犯")
 
         ma20_slope = (
             float(latest_q.ma20_slope)
@@ -410,6 +459,9 @@ def evaluate_predictions(
                 "attention_10d": distinct_9d,
                 "attention_30d": distinct_29d,
                 "days_to_disposition": days_to_disposition,
+                "is_upcoming_disposition": is_upcoming,
+                "disposition_start_date": upcoming_disp.start_date.isoformat() if upcoming_disp else None,
+                "disposition_end_date": upcoming_disp.end_date.isoformat() if upcoming_disp else None,
                 "is_official_tingpai": is_official,
                 "is_repeat_disposition": is_repeat,
                 "offense_type": offense_type,
@@ -424,6 +476,7 @@ def evaluate_predictions(
                 "status_light": status_light,
                 "ma20_slope": ma20_slope,
                 "bb_position": bb_position,
+                "trading_flags": get_trading_flags(stock_id),
                 "updated_at": _taipei_now_iso(),
             }
         )
@@ -438,7 +491,7 @@ def evaluate_predictions(
     else:
         items.sort(
             key=lambda x: (
-                0 if x["is_official_tingpai"] else 1,
+                0 if x.get("is_upcoming_disposition") else (1 if x["is_official_tingpai"] else 2),
                 x["days_to_disposition"],
                 x["distance_to_trigger_price_pct"],
             )

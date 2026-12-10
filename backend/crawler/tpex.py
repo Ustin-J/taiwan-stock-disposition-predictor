@@ -208,16 +208,14 @@ class TPExCrawler:
         self, start_date: date, end_date: date
     ) -> list[dict[str, Any]]:
         """Fetch TPEx disposition announcements (上櫃處置有價證券)."""
+        today = datetime.now(TAIPEI_TZ).date()
+        # TPEx bulletin/disposal without date params always returns the latest announcements
+        # (including today's post-market announcements for tomorrow's start_date).
         payload = self._get_json(
             f"{self.BASE_URL}/www/zh-tw/bulletin/disposal",
-            {
-                "startDate": start_date.strftime("%Y/%m/%d"),
-                "endDate": end_date.strftime("%Y/%m/%d"),
-                "response": "json",
-            },
+            {"response": "json"},
         )
         rows = self._extract_rows(payload)
-        today = datetime.now(TAIPEI_TZ).date()
         if rows:
             return self._parse_disposition_rows(rows, end_date, today)
 

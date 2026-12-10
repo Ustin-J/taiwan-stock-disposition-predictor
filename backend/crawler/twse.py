@@ -318,11 +318,18 @@ class TWSECrawler:
                 "response": "json",
             },
         )
-        if not payload or payload.get("stat") != "OK":
+        latest_payload = self._get_json("/rwd/zh/announcement/punish", {"response": "json"})
+        rows: list[list[Any]] = []
+        fields: list[str] = []
+        if payload and payload.get("stat") == "OK":
+            fields = payload.get("fields", [])
+            rows.extend(payload.get("data", []))
+        if latest_payload and latest_payload.get("stat") == "OK":
+            if not fields:
+                fields = latest_payload.get("fields", [])
+            rows.extend(latest_payload.get("data", []))
+        if not rows:
             return []
-
-        fields: list[str] = payload.get("fields", [])
-        rows: list[list[Any]] = payload.get("data", [])
         today = datetime.now(TAIPEI_TZ).date()
         results: list[dict[str, Any]] = []
 
