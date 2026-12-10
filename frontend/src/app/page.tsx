@@ -18,10 +18,16 @@ import {
   type DataSourceMode,
 } from "@/lib/api";
 import {
+  buildAlertSpeechText,
+  getAlertEventKey,
+  getSeenEventIds,
   getSoundEnabled,
   initAudioUnlockListener,
+  markEventsSeen,
   playNotificationChime,
+  playTestVoiceChime,
   setSoundEnabledStorage,
+  speakChimeThenQueue,
   unlockAudioContext,
 } from "@/lib/sound";
 import type { AlertItem, AuthUser } from "@/types/api";
@@ -39,8 +45,6 @@ export default function HomePage() {
   const [isMarketOpen, setIsMarketOpen] = useState<boolean>(false);
   const [lastPolled, setLastPolled] = useState<string>("");
   const [soundEnabled, setSoundEnabled] = useState<boolean>(true);
-  const seenAlertIdsRef = useRef<Set<number>>(new Set());
-  const initialAlertsLoadedRef = useRef<boolean>(false);
   const soundEnabledRef = useRef<boolean>(true);
 
   useEffect(() => {
@@ -63,23 +67,32 @@ export default function HomePage() {
     });
   }, []);
 
+  const processUnseenAlerts = useCallback((incoming: AlertItem[]) => {
+    if (!incoming || incoming.length === 0) return;
+    const seenSet = getSeenEventIds();
+    const unseen = incoming.filter((a) => !seenSet.has(getAlertEventKey(a)));
+    if (unseen.length === 0) return;
+
+    // Prioritize OFFICIAL_DISPOSITION first
+    const sorted = [...unseen].sort((a, b) => {
+      const pa = a.alert_type === "OFFICIAL_DISPOSITION" ? 0 : 1;
+      const pb = b.alert_type === "OFFICIAL_DISPOSITION" ? 0 : 1;
+      return pa - pb;
+    });
+
+    markEventsSeen(sorted.map(getAlertEventKey));
+    setToasts((t) => [...sorted, ...t].slice(0, 4));
+
+    if (soundEnabledRef.current) {
+      speakChimeThenQueue(sorted.map(buildAlertSpeechText));
+    }
+  }, []);
+
   const loadAlerts = useCallback(async () => {
     try {
       const res = await getAlerts({ limit: 50 });
       const fetched = res.data.items || [];
-      if (!initialAlertsLoadedRef.current) {
-        fetched.forEach((a) => seenAlertIdsRef.current.add(a.id));
-        initialAlertsLoadedRef.current = true;
-      } else {
-        const fresh = fetched.filter((a) => !seenAlertIdsRef.current.has(a.id));
-        if (fresh.length > 0) {
-          fresh.forEach((a) => seenAlertIdsRef.current.add(a.id));
-          setToasts((t) => [...fresh, ...t].slice(0, 4));
-          if (soundEnabledRef.current) {
-            playNotificationChime();
-          }
-        }
-      }
+      processUnseenAlerts(fetched);
       setAlerts(fetched);
       setUnreadCount(res.data.unread_count);
       setDataSource("live");
@@ -88,7 +101,7 @@ export default function HomePage() {
       setDataSource("error");
       setApiError(err instanceof Error ? err.message : String(err));
     }
-  }, []);
+  }, [processUnseenAlerts]);
 
   useEffect(() => {
     let cancelled = false;
@@ -122,23 +135,20 @@ export default function HomePage() {
     return () => clearInterval(timer);
   }, [authUser, loadAlerts]);
 
-  const handleNewAlerts = useCallback((incoming: AlertItem[]) => {
-    if (!incoming || incoming.length === 0) return;
-    const fresh = incoming.filter((a) => !seenAlertIdsRef.current.has(a.id));
-    if (fresh.length === 0) return;
-    fresh.forEach((a) => seenAlertIdsRef.current.add(a.id));
-    setToasts((t) => [...fresh, ...t].slice(0, 4));
-    if (soundEnabledRef.current) {
-      playNotificationChime();
-    }
-    setAlerts((prev) => {
-      const existingIds = new Set(prev.map((a) => a.id));
-      const toPrepend = fresh.filter((a) => !existingIds.has(a.id));
-      if (toPrepend.length === 0) return prev;
-      setUnreadCount((c) => c + toPrepend.length);
-      return [...toPrepend, ...prev];
-    });
-  }, []);
+  const handleNewAlerts = useCallback(
+    (incoming: AlertItem[]) => {
+      if (!incoming || incoming.length === 0) return;
+      processUnseenAlerts(incoming);
+      setAlerts((prev) => {
+        const existingIds = new Set(prev.map((a) => a.id));
+        const toPrepend = incoming.filter((a) => !existingIds.has(a.id));
+        if (toPrepend.length === 0) return prev;
+        setUnreadCount((c) => c + toPrepend.length);
+        return [...toPrepend, ...prev];
+      });
+    },
+    [processUnseenAlerts]
+  );
 
   const handleMarkRead = useCallback(
     async (id: number) => {
@@ -198,6 +208,7 @@ export default function HomePage() {
         lastPolled={lastPolled}
         soundEnabled={soundEnabled}
         onToggleSound={handleToggleSound}
+        onTestVoice={playTestVoiceChime}
         user={authUser}
         onLogout={handleLogout}
       />

@@ -1,4 +1,4 @@
-"""Strategy Alert Detector (浪子回頭 / 東山再起 / 聽牌達標 / 即將出關)."""
+"""Strategy Alerts Engine — Scenario A (Official Announcements) & Scenario B (Intraday Signals)."""
 
 from __future__ import annotations
 
@@ -8,41 +8,103 @@ from typing import Any, Optional
 from sqlalchemy import desc, select
 from sqlalchemy.orm import Session
 
-from backend.db.models import Alert, DailyQuote, DispositionHistory
-from backend.engine.tingpai import evaluate_predictions
+from backend.db.models import Alert, AttentionHistory, DailyQuote, DispositionHistory
+from backend.engine.tingpai import evaluate_predictions, is_taiwan_market_open
 
 TZ_TAIPEI = timezone(timedelta(hours=8))
 
+_DIGIT_ZH = {
+    "0": "零",
+    "1": "一",
+    "2": "二",
+    "3": "三",
+    "4": "四",
+    "5": "五",
+    "6": "六",
+    "7": "七",
+    "8": "八",
+    "9": "九",
+}
 
-def count_business_days(start_exclusive: date, end_inclusive: date) -> int:
-    """Count weekdays (Mon-Fri) in (start_exclusive, end_inclusive]."""
-    if end_inclusive <= start_exclusive:
+
+def digits_to_chinese(code: str) -> str:
+    return "".join(_DIGIT_ZH.get(ch, ch) for ch in (code or "").strip())
+
+
+def _days_to_zh(days: int) -> str:
+    return {5: "五", 7: "七", 10: "十", 12: "十二"}.get(days, str(days))
+
+
+def _taipei_now() -> datetime:
+    return datetime.now(TZ_TAIPEI)
+
+
+def count_business_days(start_date: date, end_date: date) -> int:
+    """Count weekdays in [start_date + 1, end_date]."""
+    if end_date <= start_date:
         return 0
     days = 0
-    cur = start_exclusive + timedelta(days=1)
-    while cur <= end_inclusive:
+    cur = start_date + timedelta(days=1)
+    while cur <= end_date:
         if cur.weekday() < 5:
             days += 1
         cur += timedelta(days=1)
     return days
 
 
+def _build_event_key(alert: Alert) -> str:
+    meta = alert.metadata_json or {}
+    if meta.get("event_key"):
+        return str(meta["event_key"])
+    prefix_map = {
+        "OFFICIAL_DISPOSITION": "official_disp",
+        "OFFICIAL_ATTENTION": "official_att",
+        "PRODIGAL_RETURN": "prodigal",
+        "COMEBACK": "comeback",
+        "TINGPAI_REACHED": "tingpai",
+    }
+    prefix = prefix_map.get(alert.alert_type, alert.alert_type.lower())
+    ref_d = meta.get("event_date") or alert.trigger_date.isoformat()
+    return f"{prefix}_{alert.stock_id}_{ref_d}"
+
+
+def _build_speech_text(alert: Alert) -> str:
+    meta = alert.metadata_json or {}
+    if meta.get("speech_text"):
+        return str(meta["speech_text"])
+    zh_code = digits_to_chinese(alert.stock_id)
+    if alert.alert_type == "OFFICIAL_DISPOSITION":
+        days_zh = _days_to_zh(int(meta.get("total_days") or 5))
+        return f"{alert.stock_name}，{zh_code}，官方公告確定處置，關{days_zh}天"
+    if alert.alert_type == "OFFICIAL_ATTENTION":
+        return f"{alert.stock_name}，{zh_code}，官方列入注意股"
+    if alert.alert_type == "PRODIGAL_RETURN":
+        return f"{alert.stock_name}，{zh_code}，浪子回頭"
+    if alert.alert_type == "COMEBACK":
+        return f"{alert.stock_name}，{zh_code}，東山再起"
+    if alert.alert_type == "TINGPAI_REACHED":
+        return f"{alert.stock_name}，{zh_code}，盤中達到處置門檻"
+    return f"{alert.stock_name}，{zh_code}，有新策略通知"
+
+
 def _alert_to_dict(alert: Alert) -> dict[str, Any]:
-    ts = alert.triggered_at
-    if ts.tzinfo is None:
-        ts = ts.replace(tzinfo=TZ_TAIPEI)
+    triggered_at = alert.triggered_at
+    if triggered_at.tzinfo is None:
+        triggered_at = triggered_at.replace(tzinfo=TZ_TAIPEI)
     return {
         "id": alert.id,
         "stock_id": alert.stock_id,
         "stock_name": alert.stock_name,
         "market": alert.market,
         "alert_type": alert.alert_type,
+        "event_key": _build_event_key(alert),
+        "speech_text": _build_speech_text(alert),
         "severity": alert.severity,
         "title": alert.title,
         "message": alert.message,
         "trigger_value": alert.trigger_value,
         "threshold_value": alert.threshold_value,
-        "triggered_at": ts.astimezone(TZ_TAIPEI).isoformat(timespec="seconds"),
+        "triggered_at": triggered_at.astimezone(TZ_TAIPEI).isoformat(timespec="seconds"),
         "is_read": bool(alert.is_read),
     }
 
@@ -60,7 +122,7 @@ def _create_alert_if_new(
     trigger_value: Optional[float],
     threshold_value: Optional[float],
     trigger_date: date,
-    metadata_json: Optional[dict[str, Any]] = None,
+    metadata_json: dict[str, Any],
 ) -> Optional[Alert]:
     existing = db.scalar(
         select(Alert).where(
@@ -83,7 +145,7 @@ def _create_alert_if_new(
         trigger_value=trigger_value,
         threshold_value=threshold_value,
         trigger_date=trigger_date,
-        triggered_at=datetime.now(TZ_TAIPEI),
+        triggered_at=_taipei_now(),
         is_read=False,
         metadata_json=metadata_json,
     )
@@ -97,154 +159,221 @@ def evaluate_all_alerts(
     realtime_overrides: Optional[dict[str, dict[str, Any]]] = None,
     ref_date: Optional[date] = None,
 ) -> list[dict[str, Any]]:
-    """Evaluate all 4 strategy alert rules and persist new alerts with daily deduplication.
-
-    Returns:
-        List of newly created alert dicts.
-    """
-    latest_quote_date = db.scalar(select(DailyQuote.trade_date).order_by(desc(DailyQuote.trade_date)).limit(1))
-    trigger_date = ref_date or latest_quote_date or datetime.now(TZ_TAIPEI).date()
+    """Evaluate Scenario A (Official Announcements) & Scenario B (Intraday Signals 09:00-13:30)."""
+    now_tw = _taipei_now()
+    today_tw = ref_date or now_tw.date()
     overrides = realtime_overrides or {}
     created_alerts: list[Alert] = []
 
-    # 1. Evaluate active dispositions for PRODIGAL_RETURN, COMEBACK, UPCOMING_RELEASE
-    active_disps = list(
-        db.scalars(select(DispositionHistory).where(DispositionHistory.is_active.is_(True))).all()
+    # ------------------------------------------------------------------
+    # Scenario A: Official TWSE / TPEx Announcements (Highest Priority)
+    # ------------------------------------------------------------------
+    latest_disp_ann = db.scalar(
+        select(DispositionHistory.announce_date)
+        .order_by(desc(DispositionHistory.announce_date))
+        .limit(1)
     )
-
-    for disp in active_disps:
-        quotes = list(
+    announced_disp_ids: set[str] = set()
+    if latest_disp_ann and latest_disp_ann >= today_tw - timedelta(days=2):
+        new_disps = list(
             db.scalars(
-                select(DailyQuote)
-                .where(DailyQuote.stock_id == disp.stock_id)
-                .order_by(DailyQuote.trade_date.asc())
+                select(DispositionHistory)
+                .where(DispositionHistory.announce_date == latest_disp_ann)
+                .order_by(DispositionHistory.stock_id.asc())
             ).all()
         )
-        latest_q = quotes[-1] if quotes else None
-        rt = overrides.get(disp.stock_id, {})
-
-        current_price = float(
-            rt.get("price") or (latest_q.close if latest_q else None) or disp.base_close_price or 0.0
-        )
-        daily_change_pct = float(
-            rt.get("change_pct")
-            if rt.get("change_pct") is not None
-            else (latest_q.change_pct if latest_q and latest_q.change_pct is not None else 0.0)
-        )
-        base_price = float(disp.base_close_price or 0.0)
-
-        if base_price <= 0 or current_price <= 0:
-            continue
-
-        cum_return_pct = round(((current_price - base_price) / base_price) * 100.0, 2)
-        ma20_slope = float(latest_q.ma20_slope) if latest_q and latest_q.ma20_slope is not None else None
-        bb_position = float(latest_q.bb_position) if latest_q and latest_q.bb_position is not None else None
-        meta = {
-            "base_close_price": base_price,
-            "current_price": current_price,
-            "cumulative_return_pct": cum_return_pct,
-            "ma20_slope": ma20_slope,
-            "bb_position": bb_position,
-        }
-
-        # Rule A: PRODIGAL_RETURN (浪子回頭) <= -10.0%
-        if cum_return_pct <= -10.0:
+        for d in new_disps:
+            announced_disp_ids.add(d.stock_id)
+            zh_code = digits_to_chinese(d.stock_id)
+            days_zh = _days_to_zh(d.total_days)
+            period_str = f"{d.start_date.strftime('%m/%d')} ~ {d.end_date.strftime('%m/%d')}"
+            event_key = f"official_disp_{d.stock_id}_{d.start_date.isoformat()}"
+            speech_text = f"{d.stock_name}，{zh_code}，官方公告確定處置，關{days_zh}天"
             alert = _create_alert_if_new(
                 db,
-                stock_id=disp.stock_id,
-                stock_name=disp.stock_name,
-                market=disp.market,
-                alert_type="PRODIGAL_RETURN",
+                stock_id=d.stock_id,
+                stock_name=d.stock_name,
+                market=d.market,
+                alert_type="OFFICIAL_DISPOSITION",
                 severity="CRITICAL",
-                title=f"【浪子回頭】{disp.stock_name}({disp.stock_id})",
-                message=f"{disp.stock_name}({disp.stock_id}) 目前處置後已跌 {abs(cum_return_pct):.1f}%，達回檔觀察區！",
-                trigger_value=cum_return_pct,
-                threshold_value=-10.0,
-                trigger_date=trigger_date,
-                metadata_json=meta,
-            )
-            if alert:
-                created_alerts.append(alert)
-
-        # Rule B: COMEBACK (東山再起) - had drawdown <= -5% during disposition, now recovering
-        during_quotes = [q for q in quotes if disp.start_date <= q.trade_date <= trigger_date]
-        min_during_close = min((float(q.close) for q in during_quotes), default=current_price)
-        max_drawdown_pct = ((min_during_close - base_price) / base_price) * 100.0
-        if max_drawdown_pct <= -5.0 and (cum_return_pct >= 0.0 or (daily_change_pct >= 3.0 and cum_return_pct > -3.0)):
-            alert = _create_alert_if_new(
-                db,
-                stock_id=disp.stock_id,
-                stock_name=disp.stock_name,
-                market=disp.market,
-                alert_type="COMEBACK",
-                severity="WARNING",
-                title=f"【東山再起】{disp.stock_name}({disp.stock_id})",
+                title=f"【官方確定處置】{d.stock_name}({d.stock_id})",
                 message=(
-                    f"{disp.stock_name}({disp.stock_id}) 處置期間回檔後強勢反彈，"
-                    f"目前累計 {cum_return_pct:+.1f}%！"
+                    f"處置期間 {period_str} · {d.matching_interval_min}分盤 · "
+                    f"關{d.total_days}天（{d.offense_type}）"
                 ),
-                trigger_value=cum_return_pct,
-                threshold_value=0.0,
-                trigger_date=trigger_date,
-                metadata_json=meta,
+                trigger_value=float(d.total_days),
+                threshold_value=None,
+                trigger_date=d.announce_date,
+                metadata_json={
+                    "event_key": event_key,
+                    "event_date": d.start_date.isoformat(),
+                    "speech_text": speech_text,
+                    "total_days": d.total_days,
+                    "start_date": d.start_date.isoformat(),
+                    "end_date": d.end_date.isoformat(),
+                },
             )
             if alert:
                 created_alerts.append(alert)
 
-        # Rule C: UPCOMING_RELEASE (即將出關) - remaining_days <= 2 and drawdown <= -5.0%
-        remaining_days = count_business_days(trigger_date, disp.end_date)
-        if 0 < remaining_days <= 2 and cum_return_pct <= -5.0:
-            alert = _create_alert_if_new(
-                db,
-                stock_id=disp.stock_id,
-                stock_name=disp.stock_name,
-                market=disp.market,
-                alert_type="UPCOMING_RELEASE",
-                severity="INFO",
-                title=f"【即將出關】{disp.stock_name}({disp.stock_id})",
-                message=(
-                    f"{disp.stock_name}({disp.stock_id}) 剩餘 {remaining_days} 個交易日出關，"
-                    f"處置累計 {cum_return_pct:+.1f}%，留意出關行情！"
-                ),
-                trigger_value=float(remaining_days),
-                threshold_value=2.0,
-                trigger_date=trigger_date,
-                metadata_json=meta,
-            )
-            if alert:
-                created_alerts.append(alert)
-
-    # 2. Evaluate TINGPAI_REACHED (聽牌達標) — ONLY for days_to_disposition == 1
-    preds = evaluate_predictions(db, realtime_overrides=overrides)
-    for item in preds.get("items", []):
-        if item.get("days_to_disposition", 99) != 1 or not item.get("is_tingpai_reached"):
-            continue
-        sid = item["stock_id"]
-        sname = item["stock_name"]
-        alert = _create_alert_if_new(
-            db,
-            stock_id=sid,
-            stock_name=sname,
-            market=item["market"],
-            alert_type="TINGPAI_REACHED",
-            severity="CRITICAL",
-            title=f"【聽牌達標】{sname}({sid})",
-            message=(
-                f"{sname}({sid}) 價量已達處置門檻（{item['trigger_rule']}），"
-                f"預估明日進入 {item['predicted_interval_min']}分盤處置（關{item.get('predicted_total_days', 5)}天）！"
-            ),
-            trigger_value=item["current_price"],
-            threshold_value=item["trigger_price"],
-            trigger_date=trigger_date,
-            metadata_json={
-                "trigger_price": item["trigger_price"],
-                "current_price": item["current_price"],
-                "trigger_rule": item["trigger_rule"],
-                "predicted_interval_min": item["predicted_interval_min"],
-            },
+    latest_att_ann = db.scalar(
+        select(AttentionHistory.announce_date)
+        .order_by(desc(AttentionHistory.announce_date))
+        .limit(1)
+    )
+    if latest_att_ann and latest_att_ann >= today_tw - timedelta(days=2):
+        new_atts = list(
+            db.scalars(
+                select(AttentionHistory)
+                .where(AttentionHistory.announce_date == latest_att_ann)
+                .order_by(desc(AttentionHistory.consecutive_days), AttentionHistory.stock_id.asc())
+            ).all()
         )
-        if alert:
-            created_alerts.append(alert)
+        for a in new_atts:
+            if a.stock_id in announced_disp_ids:
+                continue
+            zh_code = digits_to_chinese(a.stock_id)
+            event_key = f"official_att_{a.stock_id}_{a.announce_date.isoformat()}"
+            speech_text = f"{a.stock_name}，{zh_code}，官方列入注意股"
+            short_reason = (a.reason or "").split("；")[0][:90]
+            alert = _create_alert_if_new(
+                db,
+                stock_id=a.stock_id,
+                stock_name=a.stock_name,
+                market=a.market,
+                alert_type="OFFICIAL_ATTENTION",
+                severity="INFO",
+                title=f"【官方注意公告】{a.stock_name}({a.stock_id})",
+                message=f"{a.clause} · 連{a.consecutive_days}天 · {short_reason}",
+                trigger_value=float(a.consecutive_days),
+                threshold_value=None,
+                trigger_date=a.announce_date,
+                metadata_json={
+                    "event_key": event_key,
+                    "event_date": a.announce_date.isoformat(),
+                    "speech_text": speech_text,
+                },
+            )
+            if alert:
+                created_alerts.append(alert)
+
+    # ------------------------------------------------------------------
+    # Scenario B: Intraday Trading Signals ONLY (Mon-Fri 09:00 - 13:30)
+    # ------------------------------------------------------------------
+    if is_taiwan_market_open(now_tw):
+        active_disps = list(
+            db.scalars(select(DispositionHistory).where(DispositionHistory.is_active.is_(True))).all()
+        )
+        for disp in active_disps:
+            quotes = list(
+                db.scalars(
+                    select(DailyQuote)
+                    .where(DailyQuote.stock_id == disp.stock_id)
+                    .order_by(DailyQuote.trade_date.asc())
+                ).all()
+            )
+            latest_q = quotes[-1] if quotes else None
+            rt = overrides.get(disp.stock_id, {})
+
+            current_price = float(
+                rt.get("price") or (latest_q.close if latest_q else None) or disp.base_close_price or 0.0
+            )
+            daily_change_pct = float(
+                rt.get("change_pct")
+                if rt.get("change_pct") is not None
+                else (latest_q.change_pct if latest_q and latest_q.change_pct is not None else 0.0)
+            )
+            base_price = float(disp.base_close_price or 0.0)
+            if base_price <= 0 or current_price <= 0:
+                continue
+
+            cum_return_pct = round(((current_price - base_price) / base_price) * 100.0, 2)
+            zh_code = digits_to_chinese(disp.stock_id)
+
+            # B1: PRODIGAL_RETURN (浪子回頭 <= -10%)
+            if cum_return_pct <= -10.0:
+                alert = _create_alert_if_new(
+                    db,
+                    stock_id=disp.stock_id,
+                    stock_name=disp.stock_name,
+                    market=disp.market,
+                    alert_type="PRODIGAL_RETURN",
+                    severity="CRITICAL",
+                    title=f"【浪子回頭】{disp.stock_name}({disp.stock_id})",
+                    message=f"{disp.stock_name}({disp.stock_id}) 盤中處置累計已跌 {abs(cum_return_pct):.1f}%，達低接觀察區！",
+                    trigger_value=cum_return_pct,
+                    threshold_value=-10.0,
+                    trigger_date=today_tw,
+                    metadata_json={
+                        "event_key": f"prodigal_{disp.stock_id}_{today_tw.isoformat()}",
+                        "event_date": today_tw.isoformat(),
+                        "speech_text": f"{disp.stock_name}，{zh_code}，浪子回頭",
+                        "cumulative_return_pct": cum_return_pct,
+                    },
+                )
+                if alert:
+                    created_alerts.append(alert)
+
+            # B2: COMEBACK (東山再起 - 處置末日或出關轉強翻紅)
+            is_last_day = today_tw >= disp.end_date
+            during_quotes = [q for q in quotes if disp.start_date <= q.trade_date <= today_tw]
+            min_during = min((float(q.close) for q in during_quotes), default=current_price)
+            had_drawdown = ((min_during - base_price) / base_price) * 100.0 <= -5.0
+            if (is_last_day and daily_change_pct > 0) or (had_drawdown and cum_return_pct >= 0.0 and daily_change_pct > 0):
+                alert = _create_alert_if_new(
+                    db,
+                    stock_id=disp.stock_id,
+                    stock_name=disp.stock_name,
+                    market=disp.market,
+                    alert_type="COMEBACK",
+                    severity="WARNING",
+                    title=f"【東山再起】{disp.stock_name}({disp.stock_id})",
+                    message=f"{disp.stock_name}({disp.stock_id}) 盤中轉強翻紅（{daily_change_pct:+.2f}%），留意出關動能！",
+                    trigger_value=daily_change_pct,
+                    threshold_value=0.0,
+                    trigger_date=today_tw,
+                    metadata_json={
+                        "event_key": f"comeback_{disp.stock_id}_{today_tw.isoformat()}",
+                        "event_date": today_tw.isoformat(),
+                        "speech_text": f"{disp.stock_name}，{zh_code}，東山再起",
+                    },
+                )
+                if alert:
+                    created_alerts.append(alert)
+
+        # B3: TINGPAI_REACHED (盤中聽牌達標 - 僅限交易時段且確實突破門檻)
+        preds = evaluate_predictions(db, realtime_overrides=overrides)
+        for item in preds.get("items", []):
+            if item.get("is_upcoming_disposition"):
+                continue
+            if item.get("days_to_disposition", 99) != 1 or not item.get("is_tingpai_reached"):
+                continue
+            sid = item["stock_id"]
+            sname = item["stock_name"]
+            zh_code = digits_to_chinese(sid)
+            alert = _create_alert_if_new(
+                db,
+                stock_id=sid,
+                stock_name=sname,
+                market=item["market"],
+                alert_type="TINGPAI_REACHED",
+                severity="CRITICAL",
+                title=f"【盤中聽牌達標】{sname}({sid})",
+                message=(
+                    f"{sname}({sid}) 盤中價量已突破處置門檻（{item['trigger_rule']}），"
+                    f"留意處置風險！"
+                ),
+                trigger_value=item["current_price"],
+                threshold_value=item["trigger_price"],
+                trigger_date=today_tw,
+                metadata_json={
+                    "event_key": f"tingpai_{sid}_{today_tw.isoformat()}",
+                    "event_date": today_tw.isoformat(),
+                    "speech_text": f"{sname}，{zh_code}，盤中達到處置門檻",
+                },
+            )
+            if alert:
+                created_alerts.append(alert)
 
     if created_alerts:
         db.commit()

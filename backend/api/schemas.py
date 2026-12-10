@@ -209,6 +209,8 @@ class AlertItem(BaseModel):
     stock_name: str
     market: str
     alert_type: str
+    event_key: str = ""
+    speech_text: Optional[str] = None
     severity: str
     title: str
     message: str

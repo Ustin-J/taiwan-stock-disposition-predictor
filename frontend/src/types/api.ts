@@ -215,6 +215,8 @@ export interface AlertItem {
   stock_name: string;
   market: "TWSE" | "TPEX" | string;
   alert_type: AlertType;
+  event_key?: string;
+  speech_text?: string | null;
   severity: "CRITICAL" | "HIGH" | "MEDIUM" | "INFO" | string;
   title: string;
   message: string;

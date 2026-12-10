@@ -36,6 +36,7 @@ interface TopNavProps {
   lastPolled?: string;
   soundEnabled: boolean;
   onToggleSound: () => void;
+  onTestVoice?: () => void;
   user?: AuthUser | null;
   onLogout?: () => void;
 }
@@ -65,14 +66,16 @@ const TABS: { id: ActiveTab; label: string; icon: React.ReactNode }[] = [
 
 function getAlertBadgeStyle(alertType: string) {
   switch (alertType) {
+    case "OFFICIAL_DISPOSITION":
+      return "bg-red-600/25 text-red-300 border-red-500/50";
+    case "OFFICIAL_ATTENTION":
+      return "bg-amber-500/15 text-amber-300 border-amber-500/35";
     case "PRODIGAL_RETURN":
       return "bg-emerald-500/15 text-emerald-400 border-emerald-500/30";
     case "COMEBACK":
       return "bg-red-500/15 text-red-400 border-red-500/30";
     case "TINGPAI_REACHED":
       return "bg-amber-500/15 text-amber-400 border-amber-500/30";
-    case "UPCOMING_RELEASE":
-      return "bg-sky-500/15 text-sky-400 border-sky-500/30";
     default:
       return "bg-slate-700/40 text-slate-300 border-slate-600/40";
   }
@@ -105,6 +108,7 @@ export function TopNav({
   lastPolled,
   soundEnabled,
   onToggleSound,
+  onTestVoice,
   user,
   onLogout,
 }: TopNavProps) {
@@ -256,6 +260,16 @@ export function TopNav({
                       )}
                     </div>
                     <div className="flex items-center gap-2">
+                      {onTestVoice && (
+                        <button
+                          onClick={onTestVoice}
+                          title="試聽「噔噔 + 中文語音播報」"
+                          className="flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 text-[11px] font-medium cursor-pointer"
+                        >
+                          <Volume2 className="w-3 h-3" />
+                          <span>測試語音</span>
+                        </button>
+                      )}
                       {unreadCount > 0 && (
                         <button
                           onClick={onMarkAllRead}
