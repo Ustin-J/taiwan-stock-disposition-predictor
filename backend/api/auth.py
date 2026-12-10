@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+from pathlib import Path
 import secrets
 from typing import Any, Optional
 from urllib.parse import urlencode
@@ -14,6 +15,28 @@ from fastapi.responses import RedirectResponse
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 
 logger = logging.getLogger(__name__)
+
+
+def _load_local_env() -> None:
+    """Load backend/.env if present without overriding existing env vars."""
+    env_path = Path(__file__).resolve().parent.parent / ".env"
+    if not env_path.is_file():
+        return
+    try:
+        for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, val = line.split("=", 1)
+            key = key.strip()
+            val = val.strip().strip('"').strip("'")
+            if key:
+                os.environ.setdefault(key, val)
+    except Exception as exc:
+        logger.debug("Failed to read backend/.env: %s", exc)
+
+
+_load_local_env()
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
@@ -33,12 +56,13 @@ def _get_serializer() -> URLSafeTimedSerializer:
 
 
 def _is_dev_bypass() -> bool:
-    return os.getenv("DEV_BYPASS_AUTH", "false").strip().lower() in {
-        "1",
-        "true",
-        "yes",
-        "on",
-    }
+    """Allow auth bypass ONLY when not running on Render AND LOCAL_SKIP_AUTH/DEV_BYPASS_AUTH is true."""
+    if os.getenv("RENDER", "").strip():
+        return False
+    truthy = {"1", "true", "yes", "on"}
+    local_skip = os.getenv("LOCAL_SKIP_AUTH", "false").strip().lower() in truthy
+    dev_bypass = os.getenv("DEV_BYPASS_AUTH", "false").strip().lower() in truthy
+    return local_skip or dev_bypass
 
 
 def _get_allowed_emails() -> set[str]:
@@ -65,8 +89,8 @@ def get_session_user(request: Request) -> Optional[dict[str, Any]]:
     if _is_dev_bypass():
         return {
             "authenticated": True,
-            "email": "dev@localhost",
-            "name": "Dev Bypass",
+            "email": "local-dev@localhost",
+            "name": "Local Dev",
             "picture": "",
         }
     token = request.cookies.get(SESSION_COOKIE_NAME)

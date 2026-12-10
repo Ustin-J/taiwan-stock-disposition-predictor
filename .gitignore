@@ -22,5 +22,6 @@ npm-debug.log*
 # Environment & IDE
 .env
 .env.local
+backend/.env
 .DS_Store
 Thumbs.db
