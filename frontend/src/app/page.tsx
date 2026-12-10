@@ -5,11 +5,14 @@ import { AlertToast } from "@/components/AlertToast";
 import { DailyReportTab } from "@/components/DailyReportTab";
 import { DispositionsTab } from "@/components/DispositionsTab";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
+import { LoginGate } from "@/components/LoginGate";
 import { PredictionsTab } from "@/components/PredictionsTab";
 import { StatsTab } from "@/components/StatsTab";
 import { TopNav, type ActiveTab } from "@/components/TopNav";
 import {
   getAlerts,
+  getAuthMe,
+  logoutAuth,
   markAlertRead,
   markAllAlertsRead,
   type DataSourceMode,
@@ -21,9 +24,11 @@ import {
   setSoundEnabledStorage,
   unlockAudioContext,
 } from "@/lib/sound";
-import type { AlertItem } from "@/types/api";
+import type { AlertItem, AuthUser } from "@/types/api";
 
 export default function HomePage() {
+  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [authLoading, setAuthLoading] = useState<boolean>(true);
   const [activeTab, setActiveTab] = useState<ActiveTab>("predictions");
   const [alerts, setAlerts] = useState<AlertItem[]>([]);
   const [unreadCount, setUnreadCount] = useState<number>(0);
@@ -86,10 +91,36 @@ export default function HomePage() {
   }, []);
 
   useEffect(() => {
+    let cancelled = false;
+    getAuthMe()
+      .then((user) => {
+        if (!cancelled) {
+          setAuthUser(user);
+          setAuthLoading(false);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setAuthUser(null);
+          setAuthLoading(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const handleLogout = useCallback(async () => {
+    await logoutAuth().catch(() => {});
+    setAuthUser(null);
+  }, []);
+
+  useEffect(() => {
+    if (!authUser) return;
     loadAlerts();
     const timer = setInterval(loadAlerts, 15000);
     return () => clearInterval(timer);
-  }, [loadAlerts]);
+  }, [authUser, loadAlerts]);
 
   const handleNewAlerts = useCallback((incoming: AlertItem[]) => {
     if (!incoming || incoming.length === 0) return;
@@ -134,6 +165,22 @@ export default function HomePage() {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
+  if (authLoading) {
+    return (
+      <div className="min-h-screen bg-[#0B0E14] text-slate-400 flex items-center justify-center text-xs font-mono">
+        驗證登入狀態中...
+      </div>
+    );
+  }
+
+  if (!authUser) {
+    return (
+      <ErrorBoundary>
+        <LoginGate />
+      </ErrorBoundary>
+    );
+  }
+
   return (
     <ErrorBoundary>
     <div className="min-h-screen flex flex-col bg-[#0B0E14]">
@@ -151,6 +198,8 @@ export default function HomePage() {
         lastPolled={lastPolled}
         soundEnabled={soundEnabled}
         onToggleSound={handleToggleSound}
+        user={authUser}
+        onLogout={handleLogout}
       />
 
       <AlertToast toasts={toasts} onDismiss={handleDismissToast} />

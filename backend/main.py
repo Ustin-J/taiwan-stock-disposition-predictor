@@ -12,7 +12,8 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
-from backend.api.routes import router as api_router
+from backend.api.auth import router as auth_router
+from backend.api.routes import public_router, router as api_router
 
 logger = logging.getLogger(__name__)
 
@@ -111,6 +112,8 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+app.include_router(auth_router)
+app.include_router(public_router)
 app.include_router(api_router)
 
 if FRONTEND_OUT_DIR.is_dir():

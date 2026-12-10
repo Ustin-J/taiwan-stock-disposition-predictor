@@ -14,3 +14,13 @@ services:
         value: 20.18.0
       - key: TZ
         value: Asia/Taipei
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: ALLOWED_GMAIL_EMAILS
+        sync: false
+      - key: DEV_BYPASS_AUTH
+        value: "false"

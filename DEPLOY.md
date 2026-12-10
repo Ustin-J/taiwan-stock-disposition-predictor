@@ -31,5 +31,12 @@ git push -u origin main
   ```
 - **Environment Variables**:
   - `TZ=Asia/Taipei`
+  - `GOOGLE_CLIENT_ID`：Google Cloud OAuth 2.0 用戶端 ID
+  - `GOOGLE_CLIENT_SECRET`：Google Cloud OAuth 2.0 用戶端密鑰
+  - `SESSION_SECRET`：Session Cookie 簽章隨機密鑰
+  - `ALLOWED_GMAIL_EMAILS`：允許登入的 Gmail 白名單（逗號分隔；**留空則開放所有 Google 帳號登入**）
+  - `DEV_BYPASS_AUTH=false`
+
+> **Google Cloud OAuth 設定提醒**：請至 Google Cloud Console 的「已授權的重新導向 URI」加入 `https://<你的-render-網址>.onrender.com/api/auth/callback`（本機測試則加 `http://localhost:8000/api/auth/callback`）。
 
 > **休眠喚醒自動補資料**：Render 免費方案重啟後若本地 SQLite 為空，`backend/main.py` 會在背景自動執行近 22 個交易日回補與今日官方資料同步，確保網頁開啟即可看到完整數據。

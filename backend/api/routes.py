@@ -12,6 +12,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy import desc, func, select, text, update
 from sqlalchemy.orm import Session
 
+from backend.api.auth import require_auth
 from backend.api.schemas import (
     AdminSyncResponse,
     AlertReadAllResponse,
@@ -33,7 +34,8 @@ from backend.engine.tingpai import evaluate_predictions, is_taiwan_market_open
 
 TZ_TAIPEI = timezone(timedelta(hours=8))
 
-router = APIRouter(prefix="/api")
+public_router = APIRouter(prefix="/api")
+router = APIRouter(prefix="/api", dependencies=[Depends(require_auth)])
 
 
 def _taipei_now_iso() -> str:
@@ -488,7 +490,7 @@ async def stream_realtime_quotes(
 
 
 # 10. GET /api/health
-@router.get("/health", response_model=HealthResponse)
+@public_router.get("/health", response_model=HealthResponse)
 def health_check(request: Request, db: Session = Depends(get_db)) -> dict[str, str]:
     db_status = "connected"
     try:

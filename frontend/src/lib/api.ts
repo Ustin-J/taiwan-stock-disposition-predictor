@@ -1,5 +1,6 @@
 import type {
   AlertsResponse,
+  AuthUser,
   DailyReportResponse,
   DispositionInterval,
   DispositionSortBy,
@@ -40,6 +41,7 @@ async function fetchJsonWithTimeout<T>(
   try {
     const res = await fetch(url, {
       ...options,
+      credentials: "include",
       signal: controller.signal,
       headers: {
         "Content-Type": "application/json",
@@ -181,4 +183,29 @@ export async function getRealtimeQuotes(params?: {
 export async function checkHealth(): Promise<ApiResult<HealthResponse>> {
   const data = await fetchJsonWithTimeout<HealthResponse>("/api/health", undefined, 3000);
   return { data, source: "live" };
+}
+
+export async function getAuthMe(): Promise<AuthUser | null> {
+  const res = await fetch(`${API_BASE_URL}/api/auth/me`, {
+    credentials: "include",
+    cache: "no-store",
+  });
+  if (res.status === 401) {
+    return null;
+  }
+  if (!res.ok) {
+    throw new Error(`驗證登入狀態失敗 (${res.status})`);
+  }
+  return (await res.json()) as AuthUser;
+}
+
+export async function logoutAuth(): Promise<void> {
+  await fetch(`${API_BASE_URL}/api/auth/logout`, {
+    method: "POST",
+    credentials: "include",
+  });
+}
+
+export function getGoogleLoginUrl(): string {
+  return `${API_BASE_URL}/api/auth/login`;
 }

@@ -9,6 +9,7 @@ import {
   Database,
   Flame,
   Lock,
+  LogOut,
   Newspaper,
   BarChart3,
   Radio,
@@ -16,7 +17,7 @@ import {
   VolumeX,
   X,
 } from "lucide-react";
-import type { AlertItem } from "@/types/api";
+import type { AlertItem, AuthUser } from "@/types/api";
 import type { DataSourceMode } from "@/lib/api";
 
 export type ActiveTab = "predictions" | "dispositions" | "daily-report" | "stats";
@@ -35,6 +36,8 @@ interface TopNavProps {
   lastPolled?: string;
   soundEnabled: boolean;
   onToggleSound: () => void;
+  user?: AuthUser | null;
+  onLogout?: () => void;
 }
 
 const TABS: { id: ActiveTab; label: string; icon: React.ReactNode }[] = [
@@ -102,6 +105,8 @@ export function TopNav({
   lastPolled,
   soundEnabled,
   onToggleSound,
+  user,
+  onLogout,
 }: TopNavProps) {
   const [notifOpen, setNotifOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
@@ -322,6 +327,38 @@ export function TopNav({
                 </div>
               )}
             </div>
+
+            {/* User Profile & Logout */}
+            {user && (
+              <div className="flex items-center gap-1.5 pl-1 border-l border-[#1F2737]">
+                {user.picture ? (
+                  <img
+                    src={user.picture}
+                    alt={user.name}
+                    className="w-7 h-7 rounded-full border border-[#263145] object-cover"
+                    referrerPolicy="no-referrer"
+                  />
+                ) : (
+                  <div className="w-7 h-7 rounded-full bg-amber-500/20 border border-amber-500/40 text-amber-300 flex items-center justify-center text-xs font-bold">
+                    {(user.email || "U")[0].toUpperCase()}
+                  </div>
+                )}
+                <span className="hidden xl:inline text-[11px] text-slate-300 max-w-[140px] truncate" title={user.email}>
+                  {user.email}
+                </span>
+                {onLogout && (
+                  <button
+                    onClick={onLogout}
+                    title="登出"
+                    aria-label="登出"
+                    className="flex items-center gap-1 px-2 py-1.5 rounded-lg bg-[#12161F] hover:bg-red-500/15 text-slate-400 hover:text-red-400 border border-[#1F2737] hover:border-red-500/30 text-[11px] transition-colors cursor-pointer"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">登出</span>
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         </div>
 

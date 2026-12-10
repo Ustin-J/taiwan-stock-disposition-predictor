@@ -245,3 +245,10 @@ export interface HealthResponse {
   db: string;
   scheduler: string;
 }
+
+export interface AuthUser {
+  authenticated: boolean;
+  email: string;
+  name: string;
+  picture: string;
+}
