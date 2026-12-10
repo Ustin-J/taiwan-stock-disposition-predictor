@@ -23,7 +23,7 @@ git push -u origin main
 - **Runtime**: `Python 3`
 - **Build Command**:
   ```bash
-  pip install -r backend/requirements.txt && cd frontend && npm install && npm run build
+  pip install -r backend/requirements.txt && cd frontend && rm -rf node_modules package-lock.json && npm install --include=dev && npm run build
   ```
 - **Start Command**:
   ```bash
