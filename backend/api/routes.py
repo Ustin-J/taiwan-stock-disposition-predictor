@@ -61,7 +61,13 @@ def _fetch_realtime_map(db: Session, stock_ids: list[str]) -> dict[str, dict[str
 
         fetcher = getattr(rt_mod, "fetch_realtime_quotes", None) or getattr(rt_mod, "get_realtime_quotes", None)
         if callable(fetcher):
-            fetched = fetcher(stock_ids)
+            mkt_rows = db.execute(
+                select(DailyQuote.stock_id, DailyQuote.market)
+                .where(DailyQuote.stock_id.in_(stock_ids))
+                .distinct()
+            ).all()
+            mkt_map = {r[0]: r[1] for r in mkt_rows}
+            fetched = fetcher(stock_ids, mkt_map)
             if isinstance(fetched, dict):
                 for sid, q in fetched.items():
                     if isinstance(q, dict) and q.get("price"):

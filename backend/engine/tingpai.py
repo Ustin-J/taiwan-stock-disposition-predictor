@@ -102,19 +102,21 @@ def _calculate_trigger_price_and_volume(
     if current_price <= 0:
         return 0.0, 0.0, 0, 0.0
 
+    ref_close = float(quotes[-1].close) if quotes and quotes[-1].close else current_price
+
     if len(quotes) >= 6:
         recent_5 = quotes[-5:]
         sum_5d_pct = sum(float(q.change_pct or 0.0) for q in recent_5)
         needed_pct = 25.0 - sum_5d_pct
         if clause1_streak >= 2:
             trigger_price = round(
-                current_price * (1.0 + max(-2.0, min(10.0, needed_pct)) / 100.0), 2
+                ref_close * (1.0 + max(-2.0, min(10.0, needed_pct)) / 100.0), 2
             )
         else:
             clamped_pct = max(0.5, min(9.8, needed_pct if needed_pct > 0 else 3.0))
-            trigger_price = round(current_price * (1.0 + clamped_pct / 100.0), 2)
+            trigger_price = round(ref_close * (1.0 + clamped_pct / 100.0), 2)
     else:
-        trigger_price = round(current_price * 1.03, 2)
+        trigger_price = round(ref_close * 1.03, 2)
 
     distance_pct = round(((trigger_price - current_price) / current_price) * 100.0, 2)
 
@@ -227,7 +229,24 @@ def evaluate_predictions(
         | set(upcoming_disp_map.keys())
     )
     items: list[dict[str, Any]] = []
-    overrides = realtime_overrides or {}
+    overrides = dict(realtime_overrides) if realtime_overrides is not None else {}
+    if realtime_overrides is None and is_taiwan_market_open() and candidate_ids:
+        try:
+            from backend.crawler.realtime import fetch_realtime_quotes
+
+            mkt_map: dict[str, str] = {}
+            for sid in candidate_ids:
+                if sid in upcoming_disp_map:
+                    mkt_map[sid] = upcoming_disp_map[sid].market
+                elif sid in official_tingpai_map:
+                    mkt_map[sid] = official_tingpai_map[sid]["market"]
+                elif sid in att_by_stock_date and att_by_stock_date[sid]:
+                    first_att = next(iter(att_by_stock_date[sid].values()))
+                    mkt_map[sid] = first_att.market
+            for q in fetch_realtime_quotes(list(candidate_ids), mkt_map):
+                overrides[q["stock_id"]] = q
+        except Exception:
+            pass
     search_lower = search.strip().lower()
 
     for stock_id in candidate_ids:
@@ -382,7 +401,7 @@ def evaluate_predictions(
             )
         )
         est_volume_lots = int(rt.get("est_volume_lots") or volume_lots)
-        turnover_rate = float(
+        base_turnover = float(
             (
                 latest_q.turnover_rate
                 if latest_q and latest_q.turnover_rate is not None
@@ -390,6 +409,12 @@ def evaluate_predictions(
             )
             or 0.0
         )
+        if rt and base_turnover > 0 and latest_q and (latest_q.volume_lots or 0) > 0:
+            turnover_rate = round(
+                base_turnover * (est_volume_lots / max(int(latest_q.volume_lots), 1)), 2
+            )
+        else:
+            turnover_rate = base_turnover
 
         trigger_price, distance_pct, trigger_volume_lots, trigger_turnover_rate = (
             _calculate_trigger_price_and_volume(

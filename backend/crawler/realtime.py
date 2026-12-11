@@ -1,4 +1,4 @@
-"""Realtime quote fetcher using free TWSE MIS API with 15s cache & concurrent batching."""
+"""Unified Realtime Quote Fetcher (TWSE MIS + Intraday Last-Valid Cache + Yahoo Backup)."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import logging
 import os
 import threading
 import time as pytime
-from datetime import datetime, time, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from typing import Any, Optional
 
 import requests
@@ -26,6 +26,10 @@ FUGLE_API_BASE = "https://api.fugle.tw/marketdata/v1.0/stock/intraday/quote"
 _CACHE_TTL_SEC = 15.0
 _CACHE_LOCK = threading.Lock()
 _RT_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+
+# Per-trading-day last valid executed trade price (prevents z == "-" from reverting to prev_close)
+_LAST_VALID_DATE: Optional[date] = None
+_LAST_VALID_INTRADAY: dict[str, dict[str, Any]] = {}
 
 
 def is_tw_market_open(now: Optional[datetime] = None) -> bool:
@@ -46,6 +50,13 @@ def estimate_eod_volume(volume_lots: int, now: Optional[datetime] = None) -> int
     total_min = 270.0  # 09:00 to 13:30
     ratio = min(total_min / elapsed_min, 20.0)
     return int(round(volume_lots * ratio))
+
+
+def _reset_daily_valid_cache_if_needed(today: date) -> None:
+    global _LAST_VALID_DATE
+    if _LAST_VALID_DATE != today:
+        _LAST_VALID_INTRADAY.clear()
+        _LAST_VALID_DATE = today
 
 
 def _fetch_fugle_quote(stock_id: str, api_key: str) -> Optional[dict[str, Any]]:
@@ -72,6 +83,7 @@ def _fetch_fugle_quote(stock_id: str, api_key: str) -> Optional[dict[str, Any]]:
         return {
             "stock_id": stock_id,
             "price": price,
+            "prev_close": prev_close,
             "change_pct": change_pct,
             "volume_lots": vol_lots,
             "est_volume_lots": estimate_eod_volume(vol_lots),
@@ -80,6 +92,56 @@ def _fetch_fugle_quote(stock_id: str, api_key: str) -> Optional[dict[str, Any]]:
     except Exception as exc:
         logger.debug("Fugle API fallback to MIS for %s: %s", stock_id, exc)
         return None
+
+
+def _fetch_yahoo_quote(
+    stock_id: str, market: Optional[str] = None
+) -> Optional[dict[str, Any]]:
+    """Fallback to Yahoo Finance chart API when TWSE MIS returns z == '-'."""
+    suffixes = [".TW", ".TWO"]
+    if (market or "").upper() == "TPEX":
+        suffixes = [".TWO", ".TW"]
+
+    for suffix in suffixes:
+        url = f"https://query1.finance.yahoo.com/v8/finance/chart/{stock_id}{suffix}"
+        try:
+            resp = requests.get(
+                url,
+                params={"interval": "1m", "range": "1d"},
+                headers={"User-Agent": DEFAULT_HEADERS["User-Agent"]},
+                verify=False,
+                timeout=3.5,
+            )
+            if resp.status_code != 200:
+                continue
+            data = resp.json()
+            res_list = (data.get("chart") or {}).get("result") or []
+            if not res_list:
+                continue
+            meta = res_list[0].get("meta") or {}
+            price = parse_number(meta.get("regularMarketPrice"))
+            prev_close = parse_number(meta.get("chartPreviousClose") or meta.get("previousClose"))
+            if price is None or price <= 0:
+                continue
+            vol_shares = parse_int(meta.get("regularMarketVolume"), default=0) or 0
+            vol_lots = vol_shares // 1000
+            change_pct = (
+                round((price - prev_close) / prev_close * 100, 2)
+                if prev_close and prev_close > 0
+                else 0.0
+            )
+            return {
+                "stock_id": stock_id,
+                "price": round(price, 2),
+                "prev_close": prev_close,
+                "change_pct": change_pct,
+                "volume_lots": vol_lots,
+                "est_volume_lots": estimate_eod_volume(vol_lots),
+                "source": "yahoo",
+            }
+        except Exception:
+            continue
+    return None
 
 
 def _build_mis_channels(
@@ -107,6 +169,8 @@ def _fetch_mis_chunk(
     if not ex_ch:
         return []
     out: list[dict[str, Any]] = []
+    today_tw = datetime.now(TAIPEI_TZ).date()
+
     try:
         resp = requests.get(
             TWSE_MIS_URL,
@@ -121,23 +185,66 @@ def _fetch_mis_chunk(
             sid = str(item.get("c", "")).strip()
             if not sid:
                 continue
-            price = parse_number(item.get("z"))
-            if price is None:
-                bid_str = str(item.get("b", "")).split("_")[0]
-                price = parse_number(bid_str) or parse_number(item.get("y"))
             prev_close = parse_number(item.get("y"))
+            vol_lots = parse_int(item.get("v"), default=0) or 0
+            exec_price = parse_number(item.get("z"))
+
+            if exec_price is not None and exec_price > 0:
+                price = exec_price
+                with _CACHE_LOCK:
+                    _reset_daily_valid_cache_if_needed(today_tw)
+                    _LAST_VALID_INTRADAY[sid] = {
+                        "price": price,
+                        "volume_lots": vol_lots,
+                    }
+            else:
+                # z == "-": DO NOT blindly fall back to prev_close 'y'
+                # 1. Check last valid intraday executed price in memory
+                cached_valid = None
+                with _CACHE_LOCK:
+                    _reset_daily_valid_cache_if_needed(today_tw)
+                    cached_valid = _LAST_VALID_INTRADAY.get(sid)
+
+                if cached_valid and cached_valid.get("price"):
+                    price = float(cached_valid["price"])
+                    vol_lots = max(vol_lots, int(cached_valid.get("volume_lots") or 0))
+                else:
+                    # 2. Try Yahoo Finance real market price (handles 2-min/5-min gap & limit-down)
+                    mkt_hint = (market_map or {}).get(sid)
+                    yh = _fetch_yahoo_quote(sid, mkt_hint)
+                    if yh and yh.get("price"):
+                        price = float(yh["price"])
+                        if vol_lots == 0 and yh.get("volume_lots"):
+                            vol_lots = int(yh["volume_lots"])
+                        with _CACHE_LOCK:
+                            _reset_daily_valid_cache_if_needed(today_tw)
+                            _LAST_VALID_INTRADAY[sid] = {
+                                "price": price,
+                                "volume_lots": vol_lots,
+                            }
+                    else:
+                        # 3. Pre-market / zero-trade: try best bid or best ask (limit-down has ask only), then y
+                        bid_str = str(item.get("b", "")).split("_")[0]
+                        ask_str = str(item.get("a", "")).split("_")[0]
+                        price = (
+                            parse_number(bid_str)
+                            or parse_number(ask_str)
+                            or prev_close
+                        )
+
             if price is None:
                 continue
+
             change_pct = (
                 round((price - prev_close) / prev_close * 100, 2)
                 if prev_close and prev_close > 0
                 else 0.0
             )
-            vol_lots = parse_int(item.get("v"), default=0) or 0
             out.append(
                 {
                     "stock_id": sid,
-                    "price": price,
+                    "price": round(float(price), 2),
+                    "prev_close": prev_close,
                     "change_pct": change_pct,
                     "volume_lots": vol_lots,
                     "est_volume_lots": estimate_eod_volume(vol_lots),
@@ -154,7 +261,7 @@ def fetch_realtime_quotes(
     market_map: Optional[dict[str, str]] = None,
     timeout: float = 4.0,
 ) -> list[dict[str, Any]]:
-    """Fetch realtime quotes with deduplication, 15s cache, and concurrent MIS batching."""
+    """Fetch realtime quotes with deduplication, 15s unified cache, and concurrent batching."""
     clean_ids = list(dict.fromkeys(sid.strip() for sid in stock_ids if sid and sid.strip()))
     if not clean_ids:
         return []
