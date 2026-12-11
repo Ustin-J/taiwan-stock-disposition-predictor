@@ -13,7 +13,7 @@ from typing import Any, Optional
 import requests
 import urllib3
 
-from backend.crawler.twse import DEFAULT_HEADERS, parse_int, parse_number
+from backend.crawler.twse import DEFAULT_HEADERS, parse_int, parse_number, parse_roc_or_iso_date
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
@@ -23,13 +23,20 @@ TAIPEI_TZ = timezone(timedelta(hours=8))
 TWSE_MIS_URL = "https://mis.twse.com.tw/stock/api/getStockInfo.jsp"
 FUGLE_API_BASE = "https://api.fugle.tw/marketdata/v1.0/stock/intraday/quote"
 
-_CACHE_TTL_SEC = 15.0
+_CACHE_TTL_INTRADAY_SEC = 15.0
+_CACHE_TTL_POSTMARKET_SEC = 60.0
 _CACHE_LOCK = threading.Lock()
 _RT_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 
 # Per-trading-day last valid executed trade price (prevents z == "-" from reverting to prev_close)
 _LAST_VALID_DATE: Optional[date] = None
 _LAST_VALID_INTRADAY: dict[str, dict[str, Any]] = {}
+
+
+def invalidate_realtime_cache() -> None:
+    """Clear the realtime quote cache (e.g. at 13:35 / 14:00 post-market close)."""
+    with _CACHE_LOCK:
+        _RT_CACHE.clear()
 
 
 def is_tw_market_open(now: Optional[datetime] = None) -> bool:
@@ -87,6 +94,7 @@ def _fetch_fugle_quote(stock_id: str, api_key: str) -> Optional[dict[str, Any]]:
             "change_pct": change_pct,
             "volume_lots": vol_lots,
             "est_volume_lots": estimate_eod_volume(vol_lots),
+            "quote_date": datetime.now(TAIPEI_TZ).date().isoformat(),
             "source": "fugle",
         }
     except Exception as exc:
@@ -130,6 +138,12 @@ def _fetch_yahoo_quote(
                 if prev_close and prev_close > 0
                 else 0.0
             )
+            market_ts = meta.get("regularMarketTime")
+            q_date = (
+                datetime.fromtimestamp(int(market_ts), tz=TAIPEI_TZ).date()
+                if market_ts
+                else datetime.now(TAIPEI_TZ).date()
+            )
             return {
                 "stock_id": stock_id,
                 "price": round(price, 2),
@@ -137,6 +151,7 @@ def _fetch_yahoo_quote(
                 "change_pct": change_pct,
                 "volume_lots": vol_lots,
                 "est_volume_lots": estimate_eod_volume(vol_lots),
+                "quote_date": q_date.isoformat(),
                 "source": "yahoo",
             }
         except Exception:
@@ -235,6 +250,7 @@ def _fetch_mis_chunk(
             if price is None:
                 continue
 
+            q_date = parse_roc_or_iso_date(item.get("d")) or today_tw
             change_pct = (
                 round((price - prev_close) / prev_close * 100, 2)
                 if prev_close and prev_close > 0
@@ -248,6 +264,7 @@ def _fetch_mis_chunk(
                     "change_pct": change_pct,
                     "volume_lots": vol_lots,
                     "est_volume_lots": estimate_eod_volume(vol_lots),
+                    "quote_date": q_date.isoformat(),
                     "source": "mis",
                 }
             )
@@ -270,10 +287,11 @@ def fetch_realtime_quotes(
     results_by_id: dict[str, dict[str, Any]] = {}
     to_fetch: list[str] = []
 
+    ttl_sec = _CACHE_TTL_INTRADAY_SEC if is_tw_market_open() else _CACHE_TTL_POSTMARKET_SEC
     with _CACHE_LOCK:
         for sid in clean_ids:
             cached = _RT_CACHE.get(sid)
-            if cached and (now_ts - cached[0]) < _CACHE_TTL_SEC:
+            if cached and (now_ts - cached[0]) < ttl_sec:
                 results_by_id[sid] = cached[1]
             else:
                 to_fetch.append(sid)

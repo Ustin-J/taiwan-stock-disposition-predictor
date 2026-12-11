@@ -235,7 +235,7 @@ def evaluate_predictions(
     )
     items: list[dict[str, Any]] = []
     overrides = dict(realtime_overrides) if realtime_overrides is not None else {}
-    if realtime_overrides is None and is_taiwan_market_open() and candidate_ids:
+    if realtime_overrides is None and candidate_ids:
         try:
             from backend.crawler.realtime import fetch_realtime_quotes
 
@@ -380,7 +380,19 @@ def evaluate_predictions(
         )
         latest_q = quotes[-1] if quotes else None
 
-        rt = overrides.get(stock_id, {})
+        rt_raw = overrides.get(stock_id, {})
+        rt_date_str = rt_raw.get("quote_date")
+        try:
+            rt_date = date.fromisoformat(rt_date_str) if rt_date_str else today_tw
+        except ValueError:
+            rt_date = today_tw
+        use_rt = bool(
+            rt_raw
+            and rt_raw.get("price") is not None
+            and (latest_q is None or rt_date >= latest_q.trade_date)
+        )
+        rt = rt_raw if use_rt else {}
+
         current_price = float(
             rt.get("price")
             or (latest_q.close if latest_q else None)

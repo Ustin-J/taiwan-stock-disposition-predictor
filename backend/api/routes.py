@@ -160,7 +160,7 @@ def get_dispositions(
     today_tw = datetime.now(TZ_TAIPEI).date()
     ensure_active_flags_for_today(db, today_tw)
     latest_quote_date = db.scalar(select(DailyQuote.trade_date).order_by(desc(DailyQuote.trade_date)).limit(1))
-    data_date = today_tw if is_taiwan_market_open() else (latest_quote_date or today_tw)
+    data_date = latest_quote_date or today_tw
 
     stmt = select(DispositionHistory).where(
         DispositionHistory.start_date <= today_tw,
@@ -178,7 +178,7 @@ def get_dispositions(
     disps = list(db.scalars(stmt).all())
     search_lower = search.strip().lower()
     rt_map: dict[str, dict[str, Any]] = {}
-    if disps and is_taiwan_market_open():
+    if disps:
         try:
             from backend.crawler.realtime import fetch_realtime_quotes
 
@@ -202,7 +202,20 @@ def get_dispositions(
             .order_by(desc(DailyQuote.trade_date))
             .limit(1)
         )
-        rt_q = rt_map.get(d.stock_id)
+        rt_raw = rt_map.get(d.stock_id)
+        use_rt = False
+        if rt_raw and rt_raw.get("price") is not None:
+            rt_date_str = rt_raw.get("quote_date")
+            try:
+                rt_date = date.fromisoformat(rt_date_str) if rt_date_str else today_tw
+            except ValueError:
+                rt_date = today_tw
+            if latest_q is None or rt_date >= latest_q.trade_date:
+                use_rt = True
+                if rt_date > data_date:
+                    data_date = rt_date
+        rt_q = rt_raw if use_rt else None
+
         base_price = float(d.base_close_price or (latest_q.prev_close if latest_q else None) or (latest_q.close if latest_q else 0.0))
         current_price = float(rt_q["price"] if rt_q and rt_q.get("price") is not None else (latest_q.close if latest_q else base_price))
         daily_change_pct = float(rt_q["change_pct"] if rt_q and rt_q.get("change_pct") is not None else (latest_q.change_pct or 0.0 if latest_q else 0.0))

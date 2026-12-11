@@ -26,7 +26,12 @@ def _bootstrap_empty_db_in_background() -> None:
         from datetime import datetime, timedelta, timezone
 
         from backend.crawler.backfill import run_backfill
-        from backend.crawler.scheduler import run_announcement_sync, run_daily_sync
+        from backend.crawler.scheduler import (
+            refresh_closing_quotes_cache_job,
+            run_announcement_sync,
+            run_daily_sync,
+            sync_missing_recent_quotes,
+        )
         from backend.db.crud import refresh_disposition_active_flags
         from backend.db.database import SessionLocal
         from backend.db.models import DailyQuote, DispositionHistory
@@ -39,6 +44,7 @@ def _bootstrap_empty_db_in_background() -> None:
             has_disps = db.query(DispositionHistory).limit(1).count() > 0
             if has_quotes and has_disps:
                 refresh_disposition_active_flags(db, today_tw)
+                sync_missing_recent_quotes(db, lookback_weekdays=3)
                 latest_disp = (
                     db.query(DispositionHistory)
                     .order_by(DispositionHistory.announce_date.desc())
@@ -47,6 +53,7 @@ def _bootstrap_empty_db_in_background() -> None:
                 if latest_disp is None or latest_disp.announce_date < (today_tw - timedelta(days=1)):
                     logger.info("Refreshing TWSE/TPEx disposition announcements on startup...")
                     run_announcement_sync(db=db, target_date=today_tw)
+                refresh_closing_quotes_cache_job()
                 return
 
         logger.info("Empty database detected on startup; running background backfill...")
@@ -54,6 +61,7 @@ def _bootstrap_empty_db_in_background() -> None:
             run_backfill(db, days=22, rate_limit_sec=0.3)
             run_daily_sync(db=db)
             evaluate_all_alerts(db)
+        refresh_closing_quotes_cache_job()
         logger.info("Background startup backfill completed.")
     except Exception as exc:
         logger.warning("Background startup backfill failed: %s", exc)

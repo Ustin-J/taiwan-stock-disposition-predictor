@@ -96,6 +96,16 @@ def parse_roc_or_iso_date(value: Any) -> Optional[date]:
         except ValueError:
             return None
 
+    # Compact ROC YYYMMDD (e.g. '1151210') or YYMMDD
+    if re.fullmatch(r"\d{6,7}", text):
+        try:
+            year = int(text[:-4]) + 1911
+            month = int(text[-4:-2])
+            day = int(text[-2:])
+            return date(year, month, day)
+        except ValueError:
+            return None
+
     # ISO YYYY-MM-DD or YYYY/MM/DD
     m_iso = re.match(r"^(\d{4})[-/](\d{1,2})[-/](\d{1,2})", text)
     if m_iso:
@@ -391,7 +401,7 @@ class TWSECrawler:
 
         payload = self._get_json("/rwd/zh/afterTrading/STOCK_DAY_ALL", {"response": "json"})
         if not payload or payload.get("stat") != "OK":
-            return []
+            return self._fetch_stock_day_all_openapi()
 
         raw_date = parse_roc_or_iso_date(payload.get("date"))
         effective_date = raw_date or datetime.now(TAIPEI_TZ).date()
@@ -440,6 +450,64 @@ class TWSECrawler:
                     "open_close_diff_pct": oc_diff_pct,
                     "volume_lots": shares // 1000,
                     "turnover_value": turnover_val,
+                    "turnover_rate": None,
+                }
+            )
+        return results
+
+    def _fetch_stock_day_all_openapi(self) -> list[dict[str, Any]]:
+        """Fallback to TWSE OpenAPI STOCK_DAY_ALL when RWD endpoint is unavailable."""
+        self._throttle()
+        url = "https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL"
+        try:
+            resp = self.session.get(url, timeout=self.timeout)
+            resp.raise_for_status()
+            items = resp.json()
+            if not isinstance(items, list):
+                return []
+        except Exception as exc:
+            logger.warning("TWSE OpenAPI STOCK_DAY_ALL failed: %s", exc)
+            return []
+
+        default_date = datetime.now(TAIPEI_TZ).date()
+        results: list[dict[str, Any]] = []
+        for item in items:
+            stock_id = str(item.get("Code", "")).strip()
+            if not is_common_stock_id(stock_id):
+                continue
+            close_p = parse_number(item.get("ClosingPrice"))
+            open_p = parse_number(item.get("OpeningPrice"))
+            high_p = parse_number(item.get("HighestPrice"))
+            low_p = parse_number(item.get("LowestPrice"))
+            if close_p is None or open_p is None or high_p is None or low_p is None:
+                continue
+            change_val = parse_number(item.get("Change"))
+            prev_close = round(close_p - change_val, 2) if change_val is not None else None
+            change_pct = (
+                round((close_p - prev_close) / prev_close * 100, 2)
+                if prev_close and prev_close > 0
+                else None
+            )
+            oc_diff_pct = (
+                round((close_p - open_p) / open_p * 100, 2) if open_p > 0 else None
+            )
+            shares = parse_int(item.get("TradeVolume"), default=0) or 0
+            eff_date = parse_roc_or_iso_date(item.get("Date")) or default_date
+            results.append(
+                {
+                    "stock_id": stock_id,
+                    "stock_name": str(item.get("Name", "")).strip(),
+                    "market": "TWSE",
+                    "trade_date": eff_date,
+                    "open": open_p,
+                    "high": high_p,
+                    "low": low_p,
+                    "close": close_p,
+                    "prev_close": prev_close,
+                    "change_pct": change_pct,
+                    "open_close_diff_pct": oc_diff_pct,
+                    "volume_lots": shares // 1000,
+                    "turnover_value": parse_number(item.get("TradeValue")),
                     "turnover_rate": None,
                 }
             )

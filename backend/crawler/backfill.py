@@ -83,17 +83,19 @@ def compute_all_indicators(db: Session) -> int:
     return total_updated
 
 
-def populate_disposition_base_prices(db: Session) -> int:
-    """Fill missing base_close_price on DispositionHistory using quote before start_date."""
-    dispositions = list(
-        db.execute(
-            select(DispositionHistory).where(DispositionHistory.base_close_price.is_(None))
-        )
-        .scalars()
-        .all()
-    )
+def populate_disposition_base_prices(db: Session, refresh_recent: bool = True) -> int:
+    """Fill or refresh base_close_price on DispositionHistory using quote before start_date."""
+    stmt = select(DispositionHistory)
+    if not refresh_recent:
+        stmt = stmt.where(DispositionHistory.base_close_price.is_(None))
+    dispositions = list(db.execute(stmt).scalars().all())
+    cutoff_recent = datetime.now(TAIPEI_TZ).date() - timedelta(days=35)
     updated = 0
     for disp in dispositions:
+        if disp.base_close_price is not None and not (
+            refresh_recent and (disp.is_active or disp.start_date >= cutoff_recent)
+        ):
+            continue
         prev_quote = db.execute(
             select(DailyQuote)
             .where(
@@ -103,7 +105,7 @@ def populate_disposition_base_prices(db: Session) -> int:
             .order_by(DailyQuote.trade_date.desc())
             .limit(1)
         ).scalar_one_or_none()
-        if prev_quote is not None:
+        if prev_quote is not None and disp.base_close_price != prev_quote.close:
             disp.base_close_price = prev_quote.close
             updated += 1
     if updated:
