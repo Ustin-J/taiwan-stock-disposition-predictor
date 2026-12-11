@@ -4,6 +4,64 @@ const SOUND_STORAGE_KEY = "tw_disp_sound_enabled";
 const SEEN_EVENTS_STORAGE_KEY = "tw_disp_seen_events_v1";
 const SEEN_RETENTION_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 
+const INTRADAY_VOICE_ALERT_TYPES = new Set<string>([
+  "PRODIGAL_RETURN",
+  "COMEBACK",
+  "TINGPAI_REACHED",
+  "BUY_SIGNAL",
+  "SELL_SIGNAL",
+]);
+
+export function getTaiwanTodayStr(): string {
+  try {
+    return new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Taipei",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(new Date());
+  } catch {
+    return new Date().toISOString().slice(0, 10);
+  }
+}
+
+export function isTaiwanMarketOpenNow(): boolean {
+  try {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone: "Asia/Taipei",
+      weekday: "short",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    }).formatToParts(new Date());
+    const map: Record<string, string> = {};
+    for (const p of parts) {
+      map[p.type] = p.value;
+    }
+    const weekday = map.weekday || "";
+    if (!["Mon", "Tue", "Wed", "Thu", "Fri"].includes(weekday)) {
+      return false;
+    }
+    const hh = Number(map.hour ?? -1);
+    const mm = Number(map.minute ?? -1);
+    if (!Number.isFinite(hh) || !Number.isFinite(mm)) return false;
+    const mins = hh * 60 + mm;
+    return mins >= 9 * 60 && mins <= 13 * 60 + 30;
+  } catch {
+    return false;
+  }
+}
+
+export function isVoiceEligibleAlert(alert: AlertItem): boolean {
+  if (!isTaiwanMarketOpenNow()) return false;
+  if (alert.silent === true || alert.voice_enabled === false) return false;
+  if (!INTRADAY_VOICE_ALERT_TYPES.has(alert.alert_type)) return false;
+  const todayTw = getTaiwanTodayStr();
+  const trigDate = (alert.triggered_at || "").slice(0, 10);
+  if (trigDate && trigDate !== todayTw) return false;
+  return true;
+}
+
 const DIGIT_ZH: Record<string, string> = {
   "0": "零",
   "1": "一",
@@ -43,10 +101,12 @@ export function unlockAudioContext(): void {
   if (ctx && ctx.state === "suspended") {
     ctx.resume().catch(() => {});
   }
-  if (pendingSpeechQueue.length > 0 && getSoundEnabled()) {
+  if (pendingSpeechQueue.length > 0 && getSoundEnabled() && isTaiwanMarketOpenNow()) {
     const queued = [...pendingSpeechQueue];
     pendingSpeechQueue = [];
     speakChimeThenQueue(queued);
+  } else if (!isTaiwanMarketOpenNow()) {
+    pendingSpeechQueue = [];
   }
 }
 
@@ -248,8 +308,12 @@ function pumpSpeechQueue(): void {
  * Play "噔噔" chime first, then after ~450ms speak zh-TW TTS sequentially without overlap.
  * If more than 3 items are queued in a single batch, speak first 3 + "另有 N 筆新通知".
  */
-export function speakChimeThenQueue(speechTexts: string[]): void {
+export function speakChimeThenQueue(
+  speechTexts: string[],
+  options?: { forceTest?: boolean }
+): void {
   if (typeof window === "undefined" || speechTexts.length === 0) return;
+  if (!options?.forceTest && !isTaiwanMarketOpenNow()) return;
 
   const ctx = getAudioContext();
   if (!hasUserInteracted && ctx && ctx.state === "suspended") {
@@ -282,5 +346,5 @@ export function playTestVoiceChime(): void {
   }
   activeSpeechQueue = [];
   isSpeakingQueue = false;
-  speakChimeThenQueue(["博智，八一五五，官方公告確定處置，關五天"]);
+  speakChimeThenQueue(["華通，二三一三，浪子回頭"], { forceTest: true });
 }

@@ -210,6 +210,8 @@ class AlertItem(BaseModel):
     market: str
     alert_type: str
     event_key: str = ""
+    silent: bool = True
+    voice_enabled: bool = False
     speech_text: Optional[str] = None
     severity: str
     title: str

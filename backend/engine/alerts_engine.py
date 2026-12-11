@@ -8,10 +8,19 @@ from typing import Any, Optional
 from sqlalchemy import desc, select
 from sqlalchemy.orm import Session
 
+from backend.db.crud import ensure_active_flags_for_today
 from backend.db.models import Alert, AttentionHistory, DailyQuote, DispositionHistory
 from backend.engine.tingpai import evaluate_predictions, is_taiwan_market_open
 
 TZ_TAIPEI = timezone(timedelta(hours=8))
+
+INTRADAY_VOICE_ALERT_TYPES = {
+    "PRODIGAL_RETURN",
+    "COMEBACK",
+    "TINGPAI_REACHED",
+    "BUY_SIGNAL",
+    "SELL_SIGNAL",
+}
 
 _DIGIT_ZH = {
     "0": "零",
@@ -91,6 +100,12 @@ def _alert_to_dict(alert: Alert) -> dict[str, Any]:
     triggered_at = alert.triggered_at
     if triggered_at.tzinfo is None:
         triggered_at = triggered_at.replace(tzinfo=TZ_TAIPEI)
+    meta = alert.metadata_json or {}
+    is_voice = (
+        alert.alert_type in INTRADAY_VOICE_ALERT_TYPES
+        and bool(meta.get("voice_enabled", True))
+        and not bool(meta.get("silent", False))
+    )
     return {
         "id": alert.id,
         "stock_id": alert.stock_id,
@@ -98,7 +113,9 @@ def _alert_to_dict(alert: Alert) -> dict[str, Any]:
         "market": alert.market,
         "alert_type": alert.alert_type,
         "event_key": _build_event_key(alert),
-        "speech_text": _build_speech_text(alert),
+        "silent": not is_voice,
+        "voice_enabled": is_voice,
+        "speech_text": _build_speech_text(alert) if is_voice else None,
         "severity": alert.severity,
         "title": alert.title,
         "message": alert.message,
@@ -207,7 +224,8 @@ def evaluate_all_alerts(
                 metadata_json={
                     "event_key": event_key,
                     "event_date": d.start_date.isoformat(),
-                    "speech_text": speech_text,
+                    "silent": True,
+                    "voice_enabled": False,
                     "total_days": d.total_days,
                     "start_date": d.start_date.isoformat(),
                     "end_date": d.end_date.isoformat(),
@@ -251,7 +269,8 @@ def evaluate_all_alerts(
                 metadata_json={
                     "event_key": event_key,
                     "event_date": a.announce_date.isoformat(),
-                    "speech_text": speech_text,
+                    "silent": True,
+                    "voice_enabled": False,
                 },
             )
             if alert:
@@ -261,8 +280,14 @@ def evaluate_all_alerts(
     # Scenario B: Intraday Trading Signals ONLY (Mon-Fri 09:00 - 13:30)
     # ------------------------------------------------------------------
     if is_taiwan_market_open(now_tw):
+        ensure_active_flags_for_today(db, today_tw)
         active_disps = list(
-            db.scalars(select(DispositionHistory).where(DispositionHistory.is_active.is_(True))).all()
+            db.scalars(
+                select(DispositionHistory).where(
+                    DispositionHistory.start_date <= today_tw,
+                    DispositionHistory.end_date >= today_tw,
+                )
+            ).all()
         )
         for disp in active_disps:
             quotes = list(
@@ -307,6 +332,8 @@ def evaluate_all_alerts(
                     metadata_json={
                         "event_key": f"prodigal_{disp.stock_id}_{today_tw.isoformat()}",
                         "event_date": today_tw.isoformat(),
+                        "silent": False,
+                        "voice_enabled": True,
                         "speech_text": f"{disp.stock_name}，{zh_code}，浪子回頭",
                         "cumulative_return_pct": cum_return_pct,
                     },
@@ -335,6 +362,8 @@ def evaluate_all_alerts(
                     metadata_json={
                         "event_key": f"comeback_{disp.stock_id}_{today_tw.isoformat()}",
                         "event_date": today_tw.isoformat(),
+                        "silent": False,
+                        "voice_enabled": True,
                         "speech_text": f"{disp.stock_name}，{zh_code}，東山再起",
                     },
                 )
@@ -369,6 +398,8 @@ def evaluate_all_alerts(
                 metadata_json={
                     "event_key": f"tingpai_{sid}_{today_tw.isoformat()}",
                     "event_date": today_tw.isoformat(),
+                    "silent": False,
+                    "voice_enabled": True,
                     "speech_text": f"{sname}，{zh_code}，盤中達到處置門檻",
                 },
             )

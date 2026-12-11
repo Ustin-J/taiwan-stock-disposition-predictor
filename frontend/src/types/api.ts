@@ -216,6 +216,8 @@ export interface AlertItem {
   market: "TWSE" | "TPEX" | string;
   alert_type: AlertType;
   event_key?: string;
+  silent?: boolean;
+  voice_enabled?: boolean;
   speech_text?: string | null;
   severity: "CRITICAL" | "HIGH" | "MEDIUM" | "INFO" | string;
   title: string;

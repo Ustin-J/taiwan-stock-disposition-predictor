@@ -23,6 +23,7 @@ import {
   getSeenEventIds,
   getSoundEnabled,
   initAudioUnlockListener,
+  isVoiceEligibleAlert,
   markEventsSeen,
   playNotificationChime,
   playTestVoiceChime,
@@ -73,18 +74,17 @@ export default function HomePage() {
     const unseen = incoming.filter((a) => !seenSet.has(getAlertEventKey(a)));
     if (unseen.length === 0) return;
 
-    // Prioritize OFFICIAL_DISPOSITION first
-    const sorted = [...unseen].sort((a, b) => {
-      const pa = a.alert_type === "OFFICIAL_DISPOSITION" ? 0 : 1;
-      const pb = b.alert_type === "OFFICIAL_DISPOSITION" ? 0 : 1;
-      return pa - pb;
-    });
+    markEventsSeen(unseen.map(getAlertEventKey));
 
-    markEventsSeen(sorted.map(getAlertEventKey));
-    setToasts((t) => [...sorted, ...t].slice(0, 4));
+    // Only intraday strategy/price-volume signals during 09:00-13:30 Mon-Fri trigger toast + chime + TTS.
+    // Official TWSE/TPEx announcements (OFFICIAL_DISPOSITION, OFFICIAL_ATTENTION) stay silent in the drawer.
+    const voiceAlerts = unseen.filter(isVoiceEligibleAlert);
+    if (voiceAlerts.length === 0) return;
+
+    setToasts((t) => [...voiceAlerts, ...t].slice(0, 4));
 
     if (soundEnabledRef.current) {
-      speakChimeThenQueue(sorted.map(buildAlertSpeechText));
+      speakChimeThenQueue(voiceAlerts.map(buildAlertSpeechText));
     }
   }, []);
 

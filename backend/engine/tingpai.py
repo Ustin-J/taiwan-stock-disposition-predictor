@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from backend.crawler.tpex import TPExCrawler
 from backend.crawler.trading_flags import get_trading_flags
 from backend.crawler.twse import TWSECrawler
+from backend.db.crud import ensure_active_flags_for_today
 from backend.db.models import AttentionHistory, DailyQuote, DispositionHistory
 
 TZ_TAIPEI = timezone(timedelta(hours=8))
@@ -174,6 +175,7 @@ def evaluate_predictions(
 
     official_tingpai_map = _get_official_tingpai_map()
 
+    ensure_active_flags_for_today(db, today_tw)
     # Upcoming dispositions officially announced (start_date > today_tw)
     upcoming_disps = list(
         db.scalars(
@@ -199,7 +201,10 @@ def evaluate_predictions(
 
     active_disp_ids = set(
         db.scalars(
-            select(DispositionHistory.stock_id).where(DispositionHistory.is_active.is_(True))
+            select(DispositionHistory.stock_id).where(
+                DispositionHistory.start_date <= today_tw,
+                DispositionHistory.end_date >= today_tw,
+            )
         ).all()
     )
 

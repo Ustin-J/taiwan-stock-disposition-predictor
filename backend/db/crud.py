@@ -242,8 +242,12 @@ def mark_all_alerts_read(db: Session) -> int:
     return int(result.rowcount or 0)
 
 
+_LAST_ACTIVE_REFRESH_DATE: Optional[date] = None
+
+
 def refresh_disposition_active_flags(db: Session, as_of_date: date) -> int:
     """Update is_active on DispositionHistory based on start_date <= as_of_date <= end_date."""
+    global _LAST_ACTIVE_REFRESH_DATE
     deactivated = db.execute(
         update(DispositionHistory)
         .where(
@@ -262,4 +266,11 @@ def refresh_disposition_active_flags(db: Session, as_of_date: date) -> int:
         .values(is_active=True)
     )
     db.commit()
+    _LAST_ACTIVE_REFRESH_DATE = as_of_date
     return int((deactivated.rowcount or 0) + (activated.rowcount or 0))
+
+
+def ensure_active_flags_for_today(db: Session, as_of_date: date) -> None:
+    """Refresh DispositionHistory.is_active once per Taiwan calendar day rollover."""
+    if _LAST_ACTIVE_REFRESH_DATE != as_of_date:
+        refresh_disposition_active_flags(db, as_of_date)

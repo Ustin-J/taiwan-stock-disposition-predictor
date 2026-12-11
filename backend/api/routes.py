@@ -28,6 +28,7 @@ from backend.api.schemas import (
     PredictionsResponse,
     RealtimeQuotesResponse,
 )
+from backend.db.crud import ensure_active_flags_for_today
 from backend.db.database import get_db
 from backend.db.models import Alert, AttentionHistory, DailyQuote, DispositionHistory
 from backend.engine.alerts_engine import _alert_to_dict, count_business_days, evaluate_all_alerts
@@ -156,10 +157,15 @@ def get_dispositions(
     search: str = Query(""),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
+    today_tw = datetime.now(TZ_TAIPEI).date()
+    ensure_active_flags_for_today(db, today_tw)
     latest_quote_date = db.scalar(select(DailyQuote.trade_date).order_by(desc(DailyQuote.trade_date)).limit(1))
-    data_date = latest_quote_date or datetime.now(TZ_TAIPEI).date()
+    data_date = today_tw if is_taiwan_market_open() else (latest_quote_date or today_tw)
 
-    stmt = select(DispositionHistory).where(DispositionHistory.is_active.is_(True))
+    stmt = select(DispositionHistory).where(
+        DispositionHistory.start_date <= today_tw,
+        DispositionHistory.end_date >= today_tw,
+    )
     if market != "ALL":
         stmt = stmt.where(DispositionHistory.market == market)
     if interval != "ALL" and interval.isdigit():
@@ -304,7 +310,16 @@ def get_daily_report(
     ]
 
     # 2. Upcoming releases (remaining_days <= 2)
-    active_disps = list(db.scalars(select(DispositionHistory).where(DispositionHistory.is_active.is_(True))).all())
+    today_tw = datetime.now(TZ_TAIPEI).date()
+    ensure_active_flags_for_today(db, today_tw)
+    active_disps = list(
+        db.scalars(
+            select(DispositionHistory).where(
+                DispositionHistory.start_date <= today_tw,
+                DispositionHistory.end_date >= today_tw,
+            )
+        ).all()
+    )
     upcoming_releases_list: list[dict[str, Any]] = []
     for d in active_disps:
         rem = count_business_days(report_date, d.end_date)
@@ -470,8 +485,15 @@ def _build_realtime_payload(db: Session, stock_ids_param: Optional[str]) -> dict
     else:
         preds_initial = evaluate_predictions(db)
         pred_ids = [item["stock_id"] for item in preds_initial.get("items", [])]
+        today_tw = datetime.now(TZ_TAIPEI).date()
+        ensure_active_flags_for_today(db, today_tw)
         active_ids = list(
-            db.scalars(select(DispositionHistory.stock_id).where(DispositionHistory.is_active.is_(True))).all()
+            db.scalars(
+                select(DispositionHistory.stock_id).where(
+                    DispositionHistory.start_date <= today_tw,
+                    DispositionHistory.end_date >= today_tw,
+                )
+            ).all()
         )
         target_ids = list(dict.fromkeys(pred_ids + active_ids))
 

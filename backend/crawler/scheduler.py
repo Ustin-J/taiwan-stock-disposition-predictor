@@ -119,6 +119,17 @@ def run_announcement_sync(
             session.close()
 
 
+def refresh_active_flags_job() -> None:
+    """Midnight / pre-market rollover job to keep DispositionHistory.is_active synced to today_tw."""
+    from backend.engine.tingpai import invalidate_official_tingpai_cache
+
+    today_tw = datetime.now(TAIPEI_TZ).date()
+    invalidate_official_tingpai_cache()
+    with SessionLocal() as session:
+        changed = refresh_disposition_active_flags(session, today_tw)
+        logger.info("Active disposition flags refreshed for %s (changed=%d).", today_tw, changed)
+
+
 def start_scheduler() -> BackgroundScheduler:
     """Start the singleton APScheduler with daily 14:30 & 17:00-21:00 5-min jobs."""
     global _scheduler
@@ -126,6 +137,15 @@ def start_scheduler() -> BackgroundScheduler:
         return _scheduler
 
     scheduler = BackgroundScheduler(timezone="Asia/Taipei")
+    scheduler.add_job(
+        refresh_active_flags_job,
+        trigger=CronTrigger(
+            day_of_week="mon-fri", hour=0, minute=5, timezone="Asia/Taipei"
+        ),
+        id="midnight_active_flags_rollover",
+        name="Midnight Active Disposition Flags Rollover (00:05 Asia/Taipei)",
+        replace_existing=True,
+    )
     scheduler.add_job(
         run_daily_sync,
         trigger=CronTrigger(

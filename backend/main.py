@@ -21,18 +21,32 @@ FRONTEND_OUT_DIR = Path(__file__).resolve().parent.parent / "frontend" / "out"
 
 
 def _bootstrap_empty_db_in_background() -> None:
-    """Populate SQLite on cold start (e.g. Render free tier ephemeral disk)."""
+    """Populate SQLite on cold start and refresh active flags for today's Taiwan date."""
     try:
+        from datetime import datetime, timedelta, timezone
+
         from backend.crawler.backfill import run_backfill
-        from backend.crawler.scheduler import run_daily_sync
+        from backend.crawler.scheduler import run_announcement_sync, run_daily_sync
+        from backend.db.crud import refresh_disposition_active_flags
         from backend.db.database import SessionLocal
         from backend.db.models import DailyQuote, DispositionHistory
         from backend.engine.alerts_engine import evaluate_all_alerts
+
+        today_tw = datetime.now(timezone(timedelta(hours=8))).date()
 
         with SessionLocal() as db:
             has_quotes = db.query(DailyQuote).limit(1).count() > 0
             has_disps = db.query(DispositionHistory).limit(1).count() > 0
             if has_quotes and has_disps:
+                refresh_disposition_active_flags(db, today_tw)
+                latest_disp = (
+                    db.query(DispositionHistory)
+                    .order_by(DispositionHistory.announce_date.desc())
+                    .first()
+                )
+                if latest_disp is None or latest_disp.announce_date < (today_tw - timedelta(days=1)):
+                    logger.info("Refreshing TWSE/TPEx disposition announcements on startup...")
+                    run_announcement_sync(db=db, target_date=today_tw)
                 return
 
         logger.info("Empty database detected on startup; running background backfill...")
