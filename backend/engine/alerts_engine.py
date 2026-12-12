@@ -15,6 +15,7 @@ from backend.engine.tingpai import evaluate_predictions, is_taiwan_market_open
 TZ_TAIPEI = timezone(timedelta(hours=8))
 
 INTRADAY_VOICE_ALERT_TYPES = {
+    "SUNSET_DROP",
     "PRODIGAL_RETURN",
     "COMEBACK",
     "TINGPAI_REACHED",
@@ -68,6 +69,7 @@ def _build_event_key(alert: Alert) -> str:
     prefix_map = {
         "OFFICIAL_DISPOSITION": "official_disp",
         "OFFICIAL_ATTENTION": "official_att",
+        "SUNSET_DROP": "SUNSET_DROP",
         "PRODIGAL_RETURN": "prodigal",
         "COMEBACK": "comeback",
         "TINGPAI_REACHED": "tingpai",
@@ -87,6 +89,8 @@ def _build_speech_text(alert: Alert) -> str:
         return f"{alert.stock_name}，{zh_code}，官方公告確定處置，關{days_zh}天"
     if alert.alert_type == "OFFICIAL_ATTENTION":
         return f"{alert.stock_name}，{zh_code}，官方列入注意股"
+    if alert.alert_type == "SUNSET_DROP":
+        return f"{alert.stock_name}，{zh_code}，日落西山"
     if alert.alert_type == "PRODIGAL_RETURN":
         return f"{alert.stock_name}，{zh_code}，浪子回頭"
     if alert.alert_type == "COMEBACK":
@@ -314,6 +318,35 @@ def evaluate_all_alerts(
 
             cum_return_pct = round(((current_price - base_price) / base_price) * 100.0, 2)
             zh_code = digits_to_chinese(disp.stock_id)
+
+            # B0: SUNSET_DROP (日落西山 <= -20%)
+            if cum_return_pct <= -20.0:
+                alert = _create_alert_if_new(
+                    db,
+                    stock_id=disp.stock_id,
+                    stock_name=disp.stock_name,
+                    market=disp.market,
+                    alert_type="SUNSET_DROP",
+                    severity="CRITICAL",
+                    title=f"【日落西山】{disp.stock_name}({disp.stock_id})",
+                    message=(
+                        f"{disp.stock_name}({disp.stock_id}) 處置後累計跌幅已達 "
+                        f"{cum_return_pct:.2f}%（≤ -20%），觸發日落西山警示！"
+                    ),
+                    trigger_value=cum_return_pct,
+                    threshold_value=-20.0,
+                    trigger_date=today_tw,
+                    metadata_json={
+                        "event_key": f"SUNSET_DROP_{disp.stock_id}_{today_tw.isoformat()}",
+                        "event_date": today_tw.isoformat(),
+                        "silent": False,
+                        "voice_enabled": True,
+                        "speech_text": f"{disp.stock_name}，{zh_code}，日落西山",
+                        "cumulative_return_pct": cum_return_pct,
+                    },
+                )
+                if alert:
+                    created_alerts.append(alert)
 
             # B1: PRODIGAL_RETURN (浪子回頭 <= -10%)
             if cum_return_pct <= -10.0:

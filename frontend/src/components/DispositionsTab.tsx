@@ -81,6 +81,9 @@ export function DispositionsTab({
   const prodigalCount = items.filter(
     (i) => i.is_prodigal_zone || i.cumulative_return_pct <= -10.0
   ).length;
+  const sunsetCount = items.filter(
+    (i) => i.cumulative_return_pct <= -20.0
+  ).length;
 
   return (
     <div className="space-y-4">
@@ -202,12 +205,20 @@ export function DispositionsTab({
           </span>{" "}
           檔
         </div>
-        <div className="flex items-center gap-1.5 text-emerald-400">
-          <Flame className="w-3.5 h-3.5" />
-          <span>
-            浪子回頭觀察區（處置後累計 &le; -10%）：
-            <strong className="font-mono">{prodigalCount}</strong> 檔
-          </span>
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+          <div className="flex items-center gap-1.5 text-emerald-400">
+            <Flame className="w-3.5 h-3.5" />
+            <span>
+              浪子回頭觀察區（處置後累計 &le; -10%）：
+              <strong className="font-mono">{prodigalCount}</strong> 檔
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5 text-fuchsia-300">
+            <span>
+              日落西山（&le; -20%）：
+              <strong className="font-mono">{sunsetCount}</strong> 檔
+            </span>
+          </div>
         </div>
       </div>
 
@@ -242,13 +253,18 @@ export function DispositionsTab({
                 </tr>
               ) : (
                 items.map((item) => {
+                  const isSunset = item.cumulative_return_pct <= -20.0;
                   const isProdigal =
                     item.is_prodigal_zone || item.cumulative_return_pct <= -10.0;
                   return (
                     <tr
                       key={item.stock_id}
                       className={`transition-colors hover:bg-[#181D29] ${
-                        isProdigal ? "bg-emerald-950/15" : ""
+                        isSunset
+                          ? "bg-fuchsia-950/15"
+                          : isProdigal
+                            ? "bg-emerald-950/15"
+                            : ""
                       }`}
                     >
                       {/* Stock */}
@@ -354,10 +370,16 @@ export function DispositionsTab({
                         >
                           {formatSignedPct(item.cumulative_return_pct)}
                         </div>
-                        {isProdigal && (
-                          <span className="inline-block mt-1 px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 text-[10px] font-sans font-semibold">
-                            🔥 浪子回頭觀察區
+                        {isSunset ? (
+                          <span className="inline-block mt-1 px-1.5 py-0.5 rounded text-fuchsia-300 bg-fuchsia-500/15 border border-fuchsia-400/40 text-[10px] font-sans font-semibold">
+                            日落西山
                           </span>
+                        ) : (
+                          isProdigal && (
+                            <span className="inline-block mt-1 px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 text-[10px] font-sans font-semibold">
+                              🔥 浪子回頭觀察區
+                            </span>
+                          )
                         )}
                       </td>
 

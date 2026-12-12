@@ -5,6 +5,7 @@ const SEEN_EVENTS_STORAGE_KEY = "tw_disp_seen_events_v1";
 const SEEN_RETENTION_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 
 const INTRADAY_VOICE_ALERT_TYPES = new Set<string>([
+  "SUNSET_DROP",
   "PRODIGAL_RETURN",
   "COMEBACK",
   "TINGPAI_REACHED",
@@ -211,6 +212,8 @@ export function buildAlertSpeechText(alert: AlertItem): string {
     }
     case "OFFICIAL_ATTENTION":
       return `${alert.stock_name}，${zhCode}，官方列入注意股`;
+    case "SUNSET_DROP":
+      return `${alert.stock_name}，${zhCode}，日落西山`;
     case "PRODIGAL_RETURN":
       return `${alert.stock_name}，${zhCode}，浪子回頭`;
     case "COMEBACK":
@@ -339,6 +342,12 @@ export function speakChimeThenQueue(
   }, 450);
 }
 
+const TEST_VOICE_SAMPLES = [
+  "華通，二三一三，浪子回頭",
+  "聯一光，三四四一，日落西山",
+];
+let testVoiceIdx = 0;
+
 export function playTestVoiceChime(): void {
   hasUserInteracted = true;
   if (typeof window !== "undefined" && "speechSynthesis" in window) {
@@ -346,5 +355,7 @@ export function playTestVoiceChime(): void {
   }
   activeSpeechQueue = [];
   isSpeakingQueue = false;
-  speakChimeThenQueue(["華通，二三一三，浪子回頭"], { forceTest: true });
+  const sample = TEST_VOICE_SAMPLES[testVoiceIdx % TEST_VOICE_SAMPLES.length];
+  testVoiceIdx += 1;
+  speakChimeThenQueue([sample], { forceTest: true });
 }

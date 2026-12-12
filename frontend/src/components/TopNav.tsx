@@ -70,6 +70,8 @@ function getAlertBadgeStyle(alertType: string) {
       return "bg-red-600/25 text-red-300 border-red-500/50";
     case "OFFICIAL_ATTENTION":
       return "bg-amber-500/15 text-amber-300 border-amber-500/35";
+    case "SUNSET_DROP":
+      return "text-fuchsia-300 bg-fuchsia-500/15 border-fuchsia-400/40";
     case "PRODIGAL_RETURN":
       return "bg-emerald-500/15 text-emerald-400 border-emerald-500/30";
     case "COMEBACK":

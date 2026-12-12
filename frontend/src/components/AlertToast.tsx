@@ -14,31 +14,46 @@ export function AlertToast({ toasts, onDismiss }: AlertToastProps) {
 
   return (
     <div className="fixed top-16 right-4 z-50 flex flex-col gap-2 w-80 sm:w-96 pointer-events-none">
-      {toasts.map((toast) => (
-        <div
-          key={toast.id}
-          className="pointer-events-auto rounded-xl bg-[#161C28] border border-amber-500/50 shadow-2xl shadow-black/80 p-3.5 flex items-start gap-3 animate-in fade-in slide-in-from-right-4"
-        >
-          <div className="p-1.5 rounded-lg bg-amber-500/15 text-amber-400 shrink-0 mt-0.5">
-            <AlertTriangle className="w-4 h-4" />
-          </div>
-          <div className="flex-1 min-w-0">
-            <div className="text-xs font-bold text-amber-400 truncate">
-              {toast.title}
-            </div>
-            <p className="text-xs text-slate-300 mt-1 leading-relaxed">
-              {toast.message}
-            </p>
-          </div>
-          <button
-            onClick={() => onDismiss(toast.id)}
-            className="text-slate-500 hover:text-slate-200 shrink-0 cursor-pointer"
-            aria-label="關閉提示"
+      {toasts.map((toast) => {
+        const isSunset = toast.alert_type === "SUNSET_DROP";
+        return (
+          <div
+            key={toast.id}
+            className={`pointer-events-auto rounded-xl bg-[#161C28] border shadow-2xl shadow-black/80 p-3.5 flex items-start gap-3 animate-in fade-in slide-in-from-right-4 ${
+              isSunset ? "border-fuchsia-400/50" : "border-amber-500/50"
+            }`}
           >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-      ))}
+            <div
+              className={`p-1.5 rounded-lg shrink-0 mt-0.5 ${
+                isSunset
+                  ? "bg-fuchsia-500/15 text-fuchsia-300"
+                  : "bg-amber-500/15 text-amber-400"
+              }`}
+            >
+              <AlertTriangle className="w-4 h-4" />
+            </div>
+            <div className="flex-1 min-w-0">
+              <div
+                className={`text-xs font-bold truncate ${
+                  isSunset ? "text-fuchsia-300" : "text-amber-400"
+                }`}
+              >
+                {toast.title}
+              </div>
+              <p className="text-xs text-slate-300 mt-1 leading-relaxed">
+                {toast.message}
+              </p>
+            </div>
+            <button
+              onClick={() => onDismiss(toast.id)}
+              className="text-slate-500 hover:text-slate-200 shrink-0 cursor-pointer"
+              aria-label="關閉提示"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        );
+      })}
     </div>
   );
 }

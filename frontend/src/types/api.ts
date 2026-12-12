@@ -15,6 +15,7 @@ export type DispositionSortBy =
 export type StatusLight = "RED" | "YELLOW" | "GREEN";
 
 export type AlertType =
+  | "SUNSET_DROP"
   | "PRODIGAL_RETURN"
   | "COMEBACK"
   | "TINGPAI_REACHED"
