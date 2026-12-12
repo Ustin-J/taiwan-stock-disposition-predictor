@@ -9,6 +9,7 @@ import {
   Unlock,
 } from "lucide-react";
 import { getDailyReport } from "@/lib/api";
+import { InitializingCard } from "@/components/InitializingCard";
 import { TradingFlagBadges } from "@/components/TradingFlagBadges";
 import type { DataSourceMode } from "@/lib/api";
 import {
@@ -32,15 +33,19 @@ export function DailyReportTab({
   const [date, setDate] = useState<string>("");
   const [report, setReport] = useState<DailyReportResponse | null>(null);
   const [loading, setLoading] = useState(true);
+  const [isInitializing, setIsInitializing] = useState(true);
+  const [syncMessage, setSyncMessage] = useState<string>("");
   const [error, setError] = useState<string | null>(null);
 
-  const fetchReport = useCallback(async () => {
-    setLoading(true);
+  const fetchReport = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const res = await getDailyReport({
         date: date || undefined,
       });
       setReport(res.data);
+      setIsInitializing(Boolean(res.data.is_initializing));
+      setSyncMessage(res.data.sync_message || "");
       onDataSourceChange(res.source);
       setError(null);
     } catch (err) {
@@ -55,6 +60,14 @@ export function DailyReportTab({
     fetchReport();
   }, [fetchReport]);
 
+  useEffect(() => {
+    if (!isInitializing) return;
+    const timer = setInterval(() => {
+      fetchReport(true);
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [isInitializing, fetchReport]);
+
   if (error) {
     return (
       <div className="px-4 py-3 rounded-lg bg-red-500/15 border border-red-500/40 text-red-300 text-xs font-mono">
@@ -63,12 +76,8 @@ export function DailyReportTab({
     );
   }
 
-  if (loading && !report) {
-    return (
-      <div className="py-16 text-center text-xs text-slate-500">
-        載入處置日報資料中...
-      </div>
-    );
+  if ((loading && !report) || isInitializing) {
+    return <InitializingCard message={syncMessage} />;
   }
 
   if (!report) return null;

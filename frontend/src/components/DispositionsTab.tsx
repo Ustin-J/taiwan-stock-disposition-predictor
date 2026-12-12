@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { Flame, Search } from "lucide-react";
 import { getDispositions } from "@/lib/api";
+import { InitializingCard } from "@/components/InitializingCard";
 import { TradingFlagBadges } from "@/components/TradingFlagBadges";
 import type { DataSourceMode } from "@/lib/api";
 import {
@@ -37,10 +38,12 @@ export function DispositionsTab({
   const [items, setItems] = useState<DispositionItem[]>([]);
   const [dataDate, setDataDate] = useState<string>("");
   const [loading, setLoading] = useState(true);
+  const [isInitializing, setIsInitializing] = useState(true);
+  const [syncMessage, setSyncMessage] = useState<string>("");
   const [error, setError] = useState<string | null>(null);
 
-  const fetchDispositions = useCallback(async () => {
-    setLoading(true);
+  const fetchDispositions = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const res = await getDispositions({
         market,
@@ -51,6 +54,8 @@ export function DispositionsTab({
       });
       setItems(res.data.items);
       setDataDate(res.data.data_date);
+      setIsInitializing(Boolean(res.data.is_initializing));
+      setSyncMessage(res.data.sync_message || "");
       onDataSourceChange(res.source);
       setError(null);
     } catch (err) {
@@ -64,6 +69,14 @@ export function DispositionsTab({
   useEffect(() => {
     fetchDispositions();
   }, [fetchDispositions]);
+
+  useEffect(() => {
+    if (!isInitializing) return;
+    const timer = setInterval(() => {
+      fetchDispositions(true);
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [isInitializing, fetchDispositions]);
 
   const prodigalCount = items.filter(
     (i) => i.is_prodigal_zone || i.cumulative_return_pct <= -10.0
@@ -179,11 +192,13 @@ export function DispositionsTab({
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400 px-1">
         <div>
           資料基準日：
-          <span className="font-mono text-slate-200">{dataDate || "—"}</span>
+          <span className="font-mono text-slate-200">
+            {loading || isInitializing ? "同步中..." : dataDate || "—"}
+          </span>
           <span className="mx-2 text-slate-700">|</span>
           處置坐牢中：
           <span className="font-mono text-amber-400 font-semibold">
-            {items.length}
+            {loading || isInitializing ? "—" : items.length}
           </span>{" "}
           檔
         </div>
@@ -213,10 +228,10 @@ export function DispositionsTab({
               </tr>
             </thead>
             <tbody className="divide-y divide-[#1F2737] text-xs">
-              {loading ? (
+              {loading || isInitializing ? (
                 <tr>
-                  <td colSpan={8} className="py-12 text-center text-slate-500">
-                    載入處置監控清單中...
+                  <td colSpan={8} className="p-4">
+                    <InitializingCard message={syncMessage} />
                   </td>
                 </tr>
               ) : items.length === 0 ? (

@@ -56,6 +56,8 @@ class PredictionsResponse(BaseModel):
     is_market_open: bool
     total: int
     items: list[PredictionItem]
+    is_initializing: bool = False
+    sync_message: str = ""
 
 
 # 2. GET /api/dispositions
@@ -88,6 +90,8 @@ class DispositionsResponse(BaseModel):
     data_date: str
     total: int
     items: list[DispositionItem]
+    is_initializing: bool = False
+    sync_message: str = ""
 
 
 # 3. GET /api/daily-report
@@ -153,6 +157,8 @@ class DailyReportResponse(BaseModel):
     upcoming_releases: list[UpcomingReleaseItem]
     new_attentions: list[NewAttentionItem]
     triggered_alerts_summary: list[TriggeredAlertSummaryItem]
+    is_initializing: bool = False
+    sync_message: str = ""
 
 
 # 4. GET /api/stats/disposition-performance
@@ -200,6 +206,8 @@ class DispositionPerformanceResponse(BaseModel):
     sample_count: int
     timeline_stats: list[TimelineStatItem]
     recent_cases: list[RecentCaseItem]
+    is_initializing: bool = False
+    sync_message: str = ""
 
 
 # 5. Alerts
@@ -260,6 +268,9 @@ class HealthResponse(BaseModel):
     status: str
     db: str
     scheduler: str
+    is_initializing: bool = False
+    is_syncing: bool = False
+    sync_message: str = ""
 
 
 class AdminSyncResponse(BaseModel):

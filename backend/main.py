@@ -21,7 +21,14 @@ FRONTEND_OUT_DIR = Path(__file__).resolve().parent.parent / "frontend" / "out"
 
 
 def _bootstrap_empty_db_in_background() -> None:
-    """Populate SQLite on cold start and refresh active flags for today's Taiwan date."""
+    """Populate SQLite on cold start and refresh active flags, announcements, and quotes."""
+    from backend.sync_state import set_sync_state
+
+    set_sync_state(
+        initial_sync_done=False,
+        is_syncing=True,
+        stage="正在同步證交所與櫃買中心最新資料...",
+    )
     try:
         from datetime import datetime, timedelta, timezone
 
@@ -32,6 +39,7 @@ def _bootstrap_empty_db_in_background() -> None:
             run_daily_sync,
             sync_missing_recent_quotes,
         )
+        from backend.crawler.trading_flags import refresh_trading_flags
         from backend.db.crud import refresh_disposition_active_flags
         from backend.db.database import SessionLocal
         from backend.db.models import DailyQuote, DispositionHistory
@@ -43,28 +51,34 @@ def _bootstrap_empty_db_in_background() -> None:
             has_quotes = db.query(DailyQuote).limit(1).count() > 0
             has_disps = db.query(DispositionHistory).limit(1).count() > 0
             if has_quotes and has_disps:
+                set_sync_state(stage="正在更新處置與注意股官方公告...")
                 refresh_disposition_active_flags(db, today_tw)
+                run_announcement_sync(db=db, target_date=today_tw)
+                set_sync_state(stage="正在補齊近期日線與收盤報價...")
                 sync_missing_recent_quotes(db, lookback_weekdays=3)
-                latest_disp = (
-                    db.query(DispositionHistory)
-                    .order_by(DispositionHistory.announce_date.desc())
-                    .first()
-                )
-                if latest_disp is None or latest_disp.announce_date < (today_tw - timedelta(days=1)):
-                    logger.info("Refreshing TWSE/TPEx disposition announcements on startup...")
-                    run_announcement_sync(db=db, target_date=today_tw)
                 refresh_closing_quotes_cache_job()
+                set_sync_state(stage="正在更新資／券／沖／期交易資格名單...")
+                refresh_trading_flags()
                 return
 
         logger.info("Empty database detected on startup; running background backfill...")
+        set_sync_state(stage="冷啟動回補過去交易日線與處置紀錄...")
         with SessionLocal() as db:
             run_backfill(db, days=22, rate_limit_sec=0.3)
             run_daily_sync(db=db)
             evaluate_all_alerts(db)
+        set_sync_state(stage="正在預熱最新報價與交易資格名單...")
         refresh_closing_quotes_cache_job()
+        refresh_trading_flags()
         logger.info("Background startup backfill completed.")
     except Exception as exc:
         logger.warning("Background startup backfill failed: %s", exc)
+    finally:
+        set_sync_state(
+            initial_sync_done=True,
+            is_syncing=False,
+            stage="資料同步完成",
+        )
 
 
 @asynccontextmanager

@@ -9,6 +9,7 @@ import {
   Search,
 } from "lucide-react";
 import { getPredictions, getRealtimeQuotes, refreshPredictions } from "@/lib/api";
+import { InitializingCard } from "@/components/InitializingCard";
 import { TradingFlagBadges } from "@/components/TradingFlagBadges";
 import type { DataSourceMode } from "@/lib/api";
 import {
@@ -50,13 +51,15 @@ export function PredictionsTab({
   const [items, setItems] = useState<PredictionItem[]>([]);
   const [dataDate, setDataDate] = useState<string>("");
   const [loading, setLoading] = useState(true);
+  const [isInitializing, setIsInitializing] = useState(true);
+  const [syncMessage, setSyncMessage] = useState<string>("");
   const [error, setError] = useState<string | null>(null);
   const [polling, setPolling] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [lastPolled, setLastPolled] = useState<string>("");
 
-  const fetchPredictions = useCallback(async () => {
-    setLoading(true);
+  const fetchPredictions = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const res = await getPredictions({
         market,
@@ -67,6 +70,8 @@ export function PredictionsTab({
       });
       setItems(res.data.items);
       setDataDate(res.data.data_date);
+      setIsInitializing(Boolean(res.data.is_initializing));
+      setSyncMessage(res.data.sync_message || "");
       onDataSourceChange(res.source);
       onMarketOpenChange(res.data.is_market_open);
       const nowStr = new Date().toLocaleTimeString("zh-TW", { hour12: false });
@@ -94,6 +99,15 @@ export function PredictionsTab({
   useEffect(() => {
     fetchPredictions();
   }, [fetchPredictions]);
+
+  // Accelerated 3s polling while backend cold-start initialization is in progress
+  useEffect(() => {
+    if (!isInitializing) return;
+    const timer = setInterval(() => {
+      fetchPredictions(true);
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [isInitializing, fetchPredictions]);
 
   const pollRealtime = useCallback(async () => {
     const ids = Array.from(new Set(items.map((i) => i.stock_id)));
@@ -289,11 +303,13 @@ export function PredictionsTab({
       <div className="flex items-center justify-between text-xs text-slate-400 px-1">
         <div>
           資料基準日：
-          <span className="font-mono text-slate-200">{dataDate || "—"}</span>
+          <span className="font-mono text-slate-200">
+            {loading || isInitializing ? "同步中..." : dataDate || "—"}
+          </span>
           <span className="mx-2 text-slate-700">|</span>
           聽牌監控標的：
           <span className="font-mono text-amber-400 font-semibold">
-            {items.length}
+            {loading || isInitializing ? "—" : items.length}
           </span>{" "}
           檔
         </div>
@@ -321,10 +337,10 @@ export function PredictionsTab({
               </tr>
             </thead>
             <tbody className="divide-y divide-[#1F2737] text-xs">
-              {loading ? (
+              {loading || isInitializing ? (
                 <tr>
-                  <td colSpan={8} className="py-12 text-center text-slate-500">
-                    載入聽牌倒推數據中...
+                  <td colSpan={8} className="p-4">
+                    <InitializingCard message={syncMessage} />
                   </td>
                 </tr>
               ) : items.length === 0 ? (
@@ -462,7 +478,7 @@ export function PredictionsTab({
                                 官方已公告
                               </span>
                               <span className="inline-block px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40 text-[11px] font-semibold">
-                                明日進入處置
+                                {item.is_repeat_disposition ? "即將再次處置" : "即將進入處置"}
                               </span>
                             </div>
                             {item.disposition_start_date && item.disposition_end_date && (

@@ -207,22 +207,28 @@ class TPExCrawler:
     def fetch_dispositions(
         self, start_date: date, end_date: date
     ) -> list[dict[str, Any]]:
-        """Fetch TPEx disposition announcements (上櫃處置有價證券)."""
+        """Fetch TPEx disposition announcements (上櫃處置有價證券), merging bulletin & OpenAPI."""
         today = datetime.now(TAIPEI_TZ).date()
-        # TPEx bulletin/disposal without date params always returns the latest announcements
-        # (including today's post-market announcements for tomorrow's start_date).
+        merged: dict[tuple[str, date], dict[str, Any]] = {}
+
+        # 1. Fetch TPEx OpenAPI first (often updates earlier on announcement day, e.g. 3529 repeat)
+        openapi = self._get_json(f"{self.BASE_URL}/openapi/v1/tpex_disposal_information")
+        if isinstance(openapi, list):
+            for item in self._parse_disposition_openapi(openapi, today):
+                if item["end_date"] >= start_date or item["announce_date"] >= start_date:
+                    merged[(item["stock_id"], item["start_date"])] = item
+
+        # 2. Merge bulletin/disposal (richer fields like base_close_price when available)
         payload = self._get_json(
             f"{self.BASE_URL}/www/zh-tw/bulletin/disposal",
             {"response": "json"},
         )
         rows = self._extract_rows(payload)
         if rows:
-            return self._parse_disposition_rows(rows, end_date, today)
+            for item in self._parse_disposition_rows(rows, end_date, today):
+                merged[(item["stock_id"], item["start_date"])] = item
 
-        openapi = self._get_json(f"{self.BASE_URL}/openapi/v1/tpex_disposal_information")
-        if isinstance(openapi, list):
-            return self._parse_disposition_openapi(openapi, today)
-        return []
+        return list(merged.values())
 
     def _parse_disposition_rows(
         self, rows: list[list[Any]], default_date: date, today: date
@@ -289,8 +295,12 @@ class TPExCrawler:
                 d_start = ann_date + timedelta(days=1)
             if d_end is None:
                 d_end = d_start + timedelta(days=13)
-            measure = str(item.get("DispositionMeasures", "")).strip()
-            reason = str(item.get("Reason", "")).strip() or measure
+            measure = str(
+                item.get("DisposalCondition") or item.get("DispositionMeasures") or ""
+            ).strip()
+            reason = str(
+                item.get("DispositionReasons") or item.get("Reason") or measure
+            ).strip()
             interval = extract_matching_interval(f"{measure} {reason}")
             offense_type = extract_offense_type(f"{measure} {reason}", 1)
             total_days = compute_disposition_trading_days(

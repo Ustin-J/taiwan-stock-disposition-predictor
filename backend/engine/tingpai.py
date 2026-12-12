@@ -466,9 +466,11 @@ def evaluate_predictions(
 
         if is_upcoming and upcoming_disp:
             offense_type = upcoming_disp.offense_type
+            if stock_id in active_disp_ids:
+                offense_type = "累犯"
             predicted_interval_min = upcoming_disp.matching_interval_min
             predicted_total_days = upcoming_disp.total_days
-            is_repeat = offense_type == "累犯"
+            is_repeat = (stock_id in active_disp_ids) or (offense_type == "累犯")
         else:
             offense_type, predicted_interval_min, predicted_total_days = _classify_offense(
                 db, stock_id, data_date

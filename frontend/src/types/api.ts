@@ -69,6 +69,8 @@ export interface PredictionsResponse {
   is_market_open: boolean;
   total: number;
   items: PredictionItem[];
+  is_initializing?: boolean;
+  sync_message?: string;
 }
 
 export interface DispositionItem {
@@ -100,6 +102,8 @@ export interface DispositionsResponse {
   data_date: string;
   total: number;
   items: DispositionItem[];
+  is_initializing?: boolean;
+  sync_message?: string;
 }
 
 export interface DailyReportSummary {
@@ -164,6 +168,8 @@ export interface DailyReportResponse {
   upcoming_releases: UpcomingReleaseItem[];
   new_attentions: NewAttentionItem[];
   triggered_alerts_summary: TriggeredAlertSummaryItem[];
+  is_initializing?: boolean;
+  sync_message?: string;
 }
 
 export interface TimelineStatItem {
@@ -207,6 +213,8 @@ export interface DispositionStatsResponse {
   sample_count: number;
   timeline_stats: TimelineStatItem[];
   recent_cases: RecentCaseItem[];
+  is_initializing?: boolean;
+  sync_message?: string;
 }
 
 export interface AlertItem {
@@ -264,6 +272,9 @@ export interface HealthResponse {
   status: string;
   db: string;
   scheduler: string;
+  is_initializing?: boolean;
+  is_syncing?: boolean;
+  sync_message?: string;
 }
 
 export interface AuthUser {

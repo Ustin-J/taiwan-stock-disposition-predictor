@@ -35,6 +35,7 @@ from backend.engine.alerts_engine import _alert_to_dict, count_business_days, ev
 from backend.engine.indicators import update_quote_indicators
 from backend.engine.stats_engine import compute_disposition_performance
 from backend.engine.tingpai import evaluate_predictions, is_taiwan_market_open
+from backend.sync_state import get_sync_state
 
 TZ_TAIPEI = timezone(timedelta(hours=8))
 
@@ -110,7 +111,7 @@ def get_predictions(
     show_all: bool = Query(False),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    return evaluate_predictions(
+    res = evaluate_predictions(
         db=db,
         market=market,
         rule_type=rule_type,
@@ -118,6 +119,10 @@ def get_predictions(
         sort_by=sort_by,
         show_all=show_all,
     )
+    sync = get_sync_state()
+    res["is_initializing"] = sync["is_initializing"]
+    res["sync_message"] = sync["sync_message"]
+    return res
 
 
 @router.post("/predictions/refresh")
@@ -273,10 +278,13 @@ def get_dispositions(
     else:  # cumulative_return_asc
         items.sort(key=lambda x: x["cumulative_return_pct"])
 
+    sync = get_sync_state()
     return {
         "data_date": data_date.isoformat(),
         "total": len(items),
         "items": items,
+        "is_initializing": sync["is_initializing"],
+        "sync_message": sync["sync_message"],
     }
 
 
@@ -410,6 +418,7 @@ def get_daily_report(
         for a in alerts
     ]
 
+    sync = get_sync_state()
     return {
         "report_date": report_date.isoformat(),
         "summary": {
@@ -422,6 +431,8 @@ def get_daily_report(
         "upcoming_releases": upcoming_releases_list,
         "new_attentions": new_attentions_list,
         "triggered_alerts_summary": triggered_alerts_list,
+        "is_initializing": sync["is_initializing"],
+        "sync_message": sync["sync_message"],
     }
 
 
@@ -435,7 +446,7 @@ def get_disposition_performance(
     lookback_days: int = Query(60, ge=1, le=3650),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    return compute_disposition_performance(
+    res = compute_disposition_performance(
         db=db,
         market=market,
         interval=interval,
@@ -443,6 +454,10 @@ def get_disposition_performance(
         total_days=total_days,
         lookback_days=lookback_days,
     )
+    sync = get_sync_state()
+    res["is_initializing"] = sync["is_initializing"]
+    res["sync_message"] = sync["sync_message"]
+    return res
 
 
 # 5. GET /api/alerts
@@ -571,7 +586,7 @@ async def stream_realtime_quotes(
 
 # 10. GET /api/health
 @public_router.get("/health", response_model=HealthResponse)
-def health_check(request: Request, db: Session = Depends(get_db)) -> dict[str, str]:
+def health_check(request: Request, db: Session = Depends(get_db)) -> dict[str, Any]:
     db_status = "connected"
     try:
         db.execute(text("SELECT 1"))
@@ -588,10 +603,14 @@ def health_check(request: Request, db: Session = Depends(get_db)) -> dict[str, s
         except Exception:
             pass
     sched_status = "running" if is_running else "stopped"
+    sync = get_sync_state()
     return {
         "status": "ok",
         "db": db_status,
         "scheduler": sched_status,
+        "is_initializing": sync["is_initializing"],
+        "is_syncing": sync["is_syncing"],
+        "sync_message": sync["sync_message"],
     }
 
 

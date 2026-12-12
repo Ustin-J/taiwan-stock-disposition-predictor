@@ -14,6 +14,7 @@ import {
   YAxis,
 } from "recharts";
 import { getDispositionStats } from "@/lib/api";
+import { InitializingCard } from "@/components/InitializingCard";
 import type { DataSourceMode } from "@/lib/api";
 import {
   formatMarketLabel,
@@ -39,10 +40,12 @@ export function StatsTab({ forceMock, onDataSourceChange }: StatsTabProps) {
   const [lookbackDays, setLookbackDays] = useState<number>(60);
   const [stats, setStats] = useState<DispositionStatsResponse | null>(null);
   const [loading, setLoading] = useState(true);
+  const [isInitializing, setIsInitializing] = useState(true);
+  const [syncMessage, setSyncMessage] = useState<string>("");
   const [error, setError] = useState<string | null>(null);
 
-  const fetchStats = useCallback(async () => {
-    setLoading(true);
+  const fetchStats = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const res = await getDispositionStats({
         market,
@@ -51,6 +54,8 @@ export function StatsTab({ forceMock, onDataSourceChange }: StatsTabProps) {
         lookback_days: lookbackDays,
       });
       setStats(res.data);
+      setIsInitializing(Boolean(res.data.is_initializing));
+      setSyncMessage(res.data.sync_message || "");
       onDataSourceChange(res.source);
       setError(null);
     } catch (err) {
@@ -64,6 +69,14 @@ export function StatsTab({ forceMock, onDataSourceChange }: StatsTabProps) {
   useEffect(() => {
     fetchStats();
   }, [fetchStats]);
+
+  useEffect(() => {
+    if (!isInitializing) return;
+    const timer = setInterval(() => {
+      fetchStats(true);
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [isInitializing, fetchStats]);
 
   return (
     <div className="space-y-5">
@@ -167,10 +180,8 @@ export function StatsTab({ forceMock, onDataSourceChange }: StatsTabProps) {
       </div>
 
       {/* Charts Grid */}
-      {loading && !stats ? (
-        <div className="py-16 text-center text-xs text-slate-500">
-          計算歷史統計圖表中...
-        </div>
+      {(loading && !stats) || isInitializing ? (
+        <InitializingCard message={syncMessage} />
       ) : stats ? (
         <>
           <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
