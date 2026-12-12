@@ -31,6 +31,12 @@ _FLAGS_LOCK = threading.Lock()
 _FLAGS_CACHE: dict[str, dict[str, Any]] = {}
 
 
+def get_trading_flags_count() -> int:
+    """Return number of stocks cached in trading_flags."""
+    with _FLAGS_LOCK:
+        return len(_FLAGS_CACHE)
+
+
 def _recent_weekdays(start: date, count: int = 5) -> list[date]:
     days: list[date] = []
     cur = start

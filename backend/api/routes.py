@@ -613,6 +613,24 @@ def health_check(request: Request, db: Session = Depends(get_db)) -> dict[str, A
             pass
     sched_status = "running" if is_running else "stopped"
     sync = get_sync_state()
+
+    from backend.crawler.issued_shares import get_issued_shares_count
+    from backend.crawler.trading_flags import get_trading_flags_count
+
+    today_tw = datetime.now(TZ_TAIPEI).date()
+    try:
+        active_disps_count = int(
+            db.scalar(
+                select(func.count(DispositionHistory.id)).where(
+                    DispositionHistory.start_date <= today_tw,
+                    DispositionHistory.end_date >= today_tw,
+                )
+            )
+            or 0
+        )
+    except Exception:
+        active_disps_count = 0
+
     return {
         "status": "ok",
         "db": db_status,
@@ -620,6 +638,14 @@ def health_check(request: Request, db: Session = Depends(get_db)) -> dict[str, A
         "is_initializing": sync["is_initializing"],
         "is_syncing": sync["is_syncing"],
         "sync_message": sync["sync_message"],
+        "sync_status": {
+            "initial_sync_done": sync["initial_sync_done"],
+            "is_backfilling": sync["is_backfilling"],
+            "trading_flags_count": get_trading_flags_count(),
+            "issued_shares_count": get_issued_shares_count(),
+            "active_dispositions_count": active_disps_count,
+            "last_error": sync["last_error"],
+        },
     }
 
 

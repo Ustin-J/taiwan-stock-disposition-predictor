@@ -292,13 +292,6 @@ class TWSECrawler:
                     "raw_payload": {"fields": fields, "row": row},
                 }
             )
-        upcoming_cnt = sum(1 for r in results if r["start_date"] > today)
-        logger.info(
-            "TWSE fetch_dispositions: total=%d, upcoming(start_date>%s)=%d",
-            len(results),
-            today,
-            upcoming_cnt,
-        )
         return results
 
     def fetch_cumulative_warnings(self) -> dict[str, dict[str, Any]]:
@@ -480,13 +473,6 @@ class TWSECrawler:
                     "turnover_rate": None,
                 }
             )
-        upcoming_cnt = sum(1 for r in results if r["start_date"] > today)
-        logger.info(
-            "TWSE fetch_dispositions: total=%d, upcoming(start_date>%s)=%d",
-            len(results),
-            today,
-            upcoming_cnt,
-        )
         return results
 
     def _fetch_stock_day_all_openapi(self) -> list[dict[str, Any]]:
@@ -545,13 +531,6 @@ class TWSECrawler:
                     "turnover_rate": None,
                 }
             )
-        upcoming_cnt = sum(1 for r in results if r["start_date"] > today)
-        logger.info(
-            "TWSE fetch_dispositions: total=%d, upcoming(start_date>%s)=%d",
-            len(results),
-            today,
-            upcoming_cnt,
-        )
         return results
 
     def _fetch_mi_index(self, trade_date: date) -> list[dict[str, Any]]:
@@ -630,11 +609,4 @@ class TWSECrawler:
                     "turnover_rate": None,
                 }
             )
-        upcoming_cnt = sum(1 for r in results if r["start_date"] > today)
-        logger.info(
-            "TWSE fetch_dispositions: total=%d, upcoming(start_date>%s)=%d",
-            len(results),
-            today,
-            upcoming_cnt,
-        )
         return results

@@ -269,6 +269,15 @@ class RealtimeQuotesResponse(BaseModel):
 
 
 # 7. Health & Admin
+class SyncStatusSchema(BaseModel):
+    initial_sync_done: bool = False
+    is_backfilling: bool = False
+    trading_flags_count: int = 0
+    issued_shares_count: int = 0
+    active_dispositions_count: int = 0
+    last_error: Optional[str] = None
+
+
 class HealthResponse(BaseModel):
     status: str
     db: str
@@ -276,6 +285,7 @@ class HealthResponse(BaseModel):
     is_initializing: bool = False
     is_syncing: bool = False
     sync_message: str = ""
+    sync_status: Optional[SyncStatusSchema] = None
 
 
 class AdminSyncResponse(BaseModel):

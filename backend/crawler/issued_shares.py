@@ -27,6 +27,12 @@ _YFINANCE_MISS_CACHE: set[str] = set()
 _LAST_REFRESH: Optional[datetime] = None
 
 
+def get_issued_shares_count() -> int:
+    """Return number of stocks cached in issued_shares."""
+    with _LOCK:
+        return len(_ISSUED_SHARES_CACHE)
+
+
 def _compute_tradable_shares(
     issued: Optional[int], paid_in: Optional[int], private_shares: Optional[int]
 ) -> Optional[int]:
