@@ -177,12 +177,12 @@ def evaluate_predictions(
     official_tingpai_map = _get_official_tingpai_map()
 
     ensure_active_flags_for_today(db, today_tw)
-    # Upcoming dispositions officially announced (start_date > today_tw)
+    # Upcoming dispositions officially announced (start_date > today_tw), newest start_date first
     upcoming_disps = list(
         db.scalars(
             select(DispositionHistory)
             .where(DispositionHistory.start_date > today_tw)
-            .order_by(DispositionHistory.start_date.asc(), DispositionHistory.stock_id.asc())
+            .order_by(DispositionHistory.start_date.desc(), DispositionHistory.stock_id.asc())
         ).all()
     )
     upcoming_disp_map: dict[str, DispositionHistory] = {}

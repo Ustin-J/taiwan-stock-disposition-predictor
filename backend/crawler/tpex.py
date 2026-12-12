@@ -54,15 +54,21 @@ class TPExCrawler:
             time.sleep(self.rate_limit_sec - elapsed)
         self._last_request_ts = time.monotonic()
 
-    def _get_json(self, url: str, params: Optional[dict[str, Any]] = None) -> Any:
-        self._throttle()
-        try:
-            resp = self.session.get(url, params=params, timeout=self.timeout)
-            resp.raise_for_status()
-            return resp.json()
-        except Exception as exc:
-            logger.warning("TPEx request failed (%s): %s", url, exc)
-            return None
+    def _get_json(
+        self, url: str, params: Optional[dict[str, Any]] = None, retries: int = 2
+    ) -> Any:
+        for attempt in range(retries):
+            self._throttle()
+            try:
+                resp = self.session.get(url, params=params, timeout=self.timeout)
+                resp.raise_for_status()
+                return resp.json()
+            except Exception as exc:
+                if attempt < retries - 1:
+                    time.sleep(0.8)
+                    continue
+                logger.warning("TPEx request failed (%s): %s", url, exc)
+                return None
 
     @staticmethod
     def _extract_rows(payload: Any) -> list[list[Any]]:
@@ -207,28 +213,50 @@ class TPExCrawler:
     def fetch_dispositions(
         self, start_date: date, end_date: date
     ) -> list[dict[str, Any]]:
-        """Fetch TPEx disposition announcements (上櫃處置有價證券), merging bulletin & OpenAPI."""
+        """Fetch TPEx disposition announcements (上櫃處置有價證券), with retries & OpenAPI merge."""
+        import time as pytime
+
         today = datetime.now(TAIPEI_TZ).date()
         merged: dict[tuple[str, date], dict[str, Any]] = {}
 
-        # 1. Fetch TPEx OpenAPI first (often updates earlier on announcement day, e.g. 3529 repeat)
-        openapi = self._get_json(f"{self.BASE_URL}/openapi/v1/tpex_disposal_information")
+        # 1. Fetch TPEx OpenAPI with up to 3 retries (1.5s interval)
+        openapi = None
+        for attempt in range(3):
+            openapi = self._get_json(f"{self.BASE_URL}/openapi/v1/tpex_disposal_information")
+            if isinstance(openapi, list) and len(openapi) > 0:
+                break
+            if attempt < 2:
+                pytime.sleep(1.5)
         if isinstance(openapi, list):
             for item in self._parse_disposition_openapi(openapi, today):
                 if item["end_date"] >= start_date or item["announce_date"] >= start_date:
                     merged[(item["stock_id"], item["start_date"])] = item
 
-        # 2. Merge bulletin/disposal (richer fields like base_close_price when available)
-        payload = self._get_json(
-            f"{self.BASE_URL}/www/zh-tw/bulletin/disposal",
-            {"response": "json"},
-        )
-        rows = self._extract_rows(payload)
+        # 2. Fetch bulletin/disposal with up to 3 retries (1.5s interval) & merge
+        rows: list[list[Any]] = []
+        for attempt in range(3):
+            payload = self._get_json(
+                f"{self.BASE_URL}/www/zh-tw/bulletin/disposal",
+                {"response": "json"},
+            )
+            rows = self._extract_rows(payload)
+            if rows:
+                break
+            if attempt < 2:
+                pytime.sleep(1.5)
         if rows:
             for item in self._parse_disposition_rows(rows, end_date, today):
                 merged[(item["stock_id"], item["start_date"])] = item
 
-        return list(merged.values())
+        results = list(merged.values())
+        upcoming_cnt = sum(1 for r in results if r["start_date"] > today)
+        logger.info(
+            "TPEx fetch_dispositions: total=%d, upcoming(start_date>%s)=%d",
+            len(results),
+            today,
+            upcoming_cnt,
+        )
+        return results
 
     def _parse_disposition_rows(
         self, rows: list[list[Any]], default_date: date, today: date

@@ -31,6 +31,7 @@ def _bootstrap_empty_db_in_background() -> None:
     )
     try:
         from datetime import datetime, timedelta, timezone
+        import time as pytime
 
         from backend.crawler.backfill import run_backfill
         from backend.crawler.issued_shares import refresh_issued_shares
@@ -55,23 +56,31 @@ def _bootstrap_empty_db_in_background() -> None:
                 set_sync_state(stage="正在更新處置與注意股官方公告...")
                 refresh_disposition_active_flags(db, today_tw)
                 run_announcement_sync(db=db, target_date=today_tw)
+                pytime.sleep(0.8)
                 set_sync_state(stage="正在補齊近期日線與收盤報價...")
                 sync_missing_recent_quotes(db, lookback_weekdays=3)
+                pytime.sleep(0.6)
                 refresh_closing_quotes_cache_job()
+                pytime.sleep(0.6)
                 set_sync_state(stage="正在更新資／券／沖／期與已發行股數名單...")
                 refresh_trading_flags()
+                pytime.sleep(0.6)
                 refresh_issued_shares()
                 return
 
-        logger.info("Empty database detected on startup; running background backfill...")
-        set_sync_state(stage="冷啟動回補過去交易日線與處置紀錄...")
+        logger.info("Empty database detected on startup; running sequential 35-day backfill...")
+        set_sync_state(stage="冷啟動回補過去 35 個交易日線與處置紀錄...")
         with SessionLocal() as db:
-            run_backfill(db, days=22, rate_limit_sec=0.3)
+            run_backfill(db, days=35, rate_limit_sec=0.5)
+            pytime.sleep(0.8)
             run_daily_sync(db=db)
             evaluate_all_alerts(db)
+        pytime.sleep(0.8)
         set_sync_state(stage="正在預熱最新報價與交易資格名單...")
         refresh_closing_quotes_cache_job()
+        pytime.sleep(0.8)
         refresh_trading_flags()
+        pytime.sleep(0.8)
         refresh_issued_shares()
         logger.info("Background startup backfill completed.")
     except Exception as exc:
@@ -101,17 +110,6 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         name="startup-db-bootstrap",
         daemon=True,
     ).start()
-
-    try:
-        from backend.crawler.trading_flags import refresh_trading_flags
-
-        threading.Thread(
-            target=refresh_trading_flags,
-            name="startup-trading-flags",
-            daemon=True,
-        ).start()
-    except Exception as exc:
-        logger.warning("Trading flags startup thread skipped: %s", exc)
 
     try:
         from backend.crawler import scheduler as sched_mod  # type: ignore
