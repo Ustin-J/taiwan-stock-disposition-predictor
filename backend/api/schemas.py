@@ -43,7 +43,14 @@ class PredictionItem(BaseModel):
     trigger_rule: str
     trigger_price: float
     distance_to_trigger_price_pct: float
-    trigger_volume_lots: int
+    trigger_price_note: str = ""
+    trigger_rule_tag: str = "標準漲幅"
+    volume_required: bool = True
+    trigger_volume_lots: Optional[int] = None
+    trigger_volume_label: str = ""
+    turnover_10pct_lots: Optional[int] = None
+    ma60_vol_5x_lots: Optional[int] = None
+    volume_met: bool = False
     trigger_turnover_rate: float
     is_tingpai_reached: bool
     status_light: str

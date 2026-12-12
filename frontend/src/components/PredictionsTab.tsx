@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import {
   AlertTriangle,
+  HelpCircle,
   Pause,
   Play,
   RefreshCw,
@@ -138,6 +139,14 @@ export function PredictionsTab({
               : item.distance_to_trigger_price_pct;
           const liveVol = q.current_volume ?? q.volume_lots;
           const liveEstVol = q.estimated_volume ?? q.est_volume_lots;
+          const trigVol = item.trigger_volume_lots;
+          const volMet = Boolean(
+            item.volume_required &&
+              trigVol !== null &&
+              trigVol !== undefined &&
+              trigVol > 0 &&
+              Math.max(liveVol, liveEstVol) >= trigVol
+          );
           return {
             ...item,
             current_price: q.price,
@@ -146,13 +155,14 @@ export function PredictionsTab({
             current_volume: liveVol,
             est_volume_lots: liveEstVol,
             estimated_volume: liveEstVol,
+            volume_met: volMet,
             turnover_rate:
               q.turnover_rate !== undefined && q.turnover_rate > 0
                 ? q.turnover_rate
                 : item.turnover_rate,
             is_tingpai_reached: reached,
             distance_to_trigger_price_pct: distPct,
-            status_light: reached
+            status_light: item.is_upcoming_disposition || reached
               ? "RED"
               : distPct <= 3.0
                 ? "YELLOW"
@@ -343,7 +353,15 @@ export function PredictionsTab({
                 <th className="py-3 px-3 text-right">成交量 / 週轉率</th>
                 <th className="py-3 px-3">連次 / 犯次</th>
                 <th className="py-3 px-3 text-right">月線斜率 / 布林位階</th>
-                <th className="py-3 px-3 text-right">預測觸發價 / 距離</th>
+                <th className="py-3 px-3 text-right">
+                  <span
+                    className="inline-flex items-center justify-end gap-1 cursor-help"
+                    title="依官方 6 日累積漲幅（每日漲幅相加）與高價差條款倒推；實務仍會受當日大盤與類股偏離度影響約 1%～3%"
+                  >
+                    預測觸發價 / 距離
+                    <HelpCircle className="w-3.5 h-3.5 text-slate-500" />
+                  </span>
+                </th>
                 <th className="py-3 px-3 text-right">預測觸發量</th>
                 <th className="py-3 px-4">狀態燈號</th>
               </tr>
@@ -476,30 +494,104 @@ export function PredictionsTab({
 
                       {/* Trigger Price & Distance */}
                       <td className="py-3 px-3 text-right font-mono tabular-nums">
-                        <div className="text-amber-400 font-semibold">
-                          {formatPrice(item.trigger_price)}
-                        </div>
-                        <div
-                          className={`text-[11px] ${
-                            isValidNumber(item.distance_to_trigger_price_pct) && item.distance_to_trigger_price_pct <= 0
-                              ? "text-red-400 font-bold"
-                              : isValidNumber(item.distance_to_trigger_price_pct) && item.distance_to_trigger_price_pct <= 3
-                                ? "text-amber-400"
-                                : "text-slate-400"
-                          }`}
-                        >
-                          距離 {formatSignedPct(item.distance_to_trigger_price_pct, 2)}
-                        </div>
+                        {item.is_upcoming_disposition ? (
+                          <div>
+                            <div className="text-red-400 font-bold text-xs">
+                              官方已達標
+                            </div>
+                            <div className="text-[11px] text-amber-300/90 mt-0.5">
+                              確定進入處置
+                            </div>
+                          </div>
+                        ) : (
+                          <div>
+                            <div className="flex items-center justify-end gap-1.5">
+                              {item.trigger_rule_tag === "高價差條款" && (
+                                <span className="text-[10px] px-1 py-0.5 rounded bg-purple-500/20 text-purple-300 border border-purple-500/30 leading-none">
+                                  價差條款
+                                </span>
+                              )}
+                              <span className="text-amber-400 font-semibold">
+                                {formatPrice(item.trigger_price)}
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-end gap-1.5 mt-0.5 flex-wrap">
+                              {item.trigger_price_note && (
+                                <span
+                                  className={`text-[10px] px-1.5 py-0.5 rounded border leading-none font-semibold ${
+                                    item.trigger_price_note === "跌停仍達標"
+                                      ? "bg-red-500/20 text-red-300 border-red-500/40"
+                                      : "bg-slate-800 text-slate-300 border-slate-600"
+                                  }`}
+                                >
+                                  {item.trigger_price_note}
+                                </span>
+                              )}
+                              <span
+                                className={`text-[11px] ${
+                                  isValidNumber(item.distance_to_trigger_price_pct) &&
+                                  item.distance_to_trigger_price_pct <= 0
+                                    ? "text-red-400 font-bold"
+                                    : isValidNumber(item.distance_to_trigger_price_pct) &&
+                                        item.distance_to_trigger_price_pct <= 3
+                                      ? "text-amber-400"
+                                      : "text-slate-400"
+                                }`}
+                              >
+                                距離 {formatSignedPct(item.distance_to_trigger_price_pct, 2)}
+                              </span>
+                            </div>
+                          </div>
+                        )}
                       </td>
 
                       {/* Trigger Volume */}
                       <td className="py-3 px-3 text-right font-mono tabular-nums">
-                        <div className="text-slate-200">
-                          {isValidNumber(item.trigger_volume_lots) ? item.trigger_volume_lots.toLocaleString() : "-"} 張
-                        </div>
-                        <div className="text-[11px] text-slate-500">
-                          門檻週轉 {formatFixed(item.trigger_turnover_rate, 1, "%")}
-                        </div>
+                        {item.is_upcoming_disposition ? (
+                          <div>
+                            <div className="text-red-400 font-bold text-xs">
+                              官方已達標
+                            </div>
+                            <div className="text-[11px] text-amber-300/90 mt-0.5">
+                              {item.disposition_start_date && item.disposition_end_date
+                                ? `處置 ${item.disposition_start_date.slice(5).replace("-", "/")} - ${item.disposition_end_date.slice(5).replace("-", "/")}`
+                                : "確定進入處置"}
+                            </div>
+                          </div>
+                        ) : item.volume_required === false ? (
+                          <div>
+                            <div className="text-slate-400 font-medium text-xs">
+                              不限成交量
+                            </div>
+                            <div className="text-[11px] text-slate-500 mt-0.5">
+                              第一款純看價
+                            </div>
+                          </div>
+                        ) : (
+                          <div>
+                            <div
+                              className={`font-semibold ${
+                                item.volume_met ? "text-red-400" : "text-slate-200"
+                              }`}
+                            >
+                              {isValidNumber(item.trigger_volume_lots)
+                                ? `${item.trigger_volume_lots.toLocaleString()} 張`
+                                : "—"}
+                            </div>
+                            <div className="text-[11px] mt-0.5 flex items-center justify-end gap-1.5">
+                              {item.volume_met ? (
+                                <span className="text-red-400 font-semibold">
+                                  量能已達標
+                                </span>
+                              ) : (
+                                <span className="text-slate-500">
+                                  {item.trigger_volume_label ||
+                                    `門檻週轉 ${formatFixed(item.trigger_turnover_rate, 1, "%")}`}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        )}
                       </td>
 
                       {/* Status Light & Days to Disposition */}

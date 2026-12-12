@@ -57,7 +57,14 @@ export interface PredictionItem {
   trigger_rule: string;
   trigger_price: number;
   distance_to_trigger_price_pct: number;
-  trigger_volume_lots: number;
+  trigger_price_note?: string;
+  trigger_rule_tag?: string;
+  volume_required?: boolean;
+  trigger_volume_lots: number | null;
+  trigger_volume_label?: string;
+  turnover_10pct_lots?: number | null;
+  ma60_vol_5x_lots?: number | null;
+  volume_met?: boolean;
   trigger_turnover_rate: number;
   is_tingpai_reached: boolean;
   status_light: StatusLight;

@@ -11,7 +11,7 @@ from typing import Any, Optional
 from sqlalchemy import desc, select
 from sqlalchemy.orm import Session
 
-from backend.crawler.issued_shares import compute_turnover_rate
+from backend.crawler.issued_shares import compute_turnover_rate, get_issued_shares
 from backend.crawler.tpex import TPExCrawler
 from backend.crawler.trading_flags import get_trading_flags
 from backend.crawler.twse import TWSECrawler
@@ -95,47 +95,173 @@ def _classify_offense(db: Session, stock_id: str, ref_date: date) -> tuple[str, 
 
 def _calculate_trigger_price_and_volume(
     quotes: list[DailyQuote],
+    stock_id: str,
+    stock_market: str,
     current_price: float,
     current_volume_lots: int,
-    current_turnover_rate: Optional[float],
-    clause1_streak: int,
-) -> tuple[float, float, int, float]:
-    """Reverse-calculate tomorrow's trigger_price, distance_pct, trigger_volume_lots, trigger_turnover_rate."""
-    if current_price <= 0:
-        return 0.0, 0.0, 0, 0.0
+    est_volume_lots: int,
+    volume_required: bool,
+    today_tw: Optional[date] = None,
+    market_open: Optional[bool] = None,
+) -> dict[str, Any]:
+    """Reverse-calculate official 6-day cumulative trigger price & fixed volume thresholds."""
+    eff_today = today_tw or datetime.now(TZ_TAIPEI).date()
+    is_open = is_taiwan_market_open() if market_open is None else market_open
 
-    ref_close = float(quotes[-1].close) if quotes and quotes[-1].close else current_price
+    # 交易時段視窗對齊：盤中排除今日未定盤日線；盤後／假日保留所有完整收盤日線
+    complete_quotes = (
+        [q for q in quotes if q.trade_date < eff_today] if is_open else list(quotes)
+    )
 
-    if len(quotes) >= 6:
-        recent_5 = quotes[-5:]
-        sum_5d_pct = sum(float(q.change_pct or 0.0) for q in recent_5)
-        needed_pct = 25.0 - sum_5d_pct
-        if clause1_streak >= 2:
-            trigger_price = round(
-                ref_close * (1.0 + max(-2.0, min(10.0, needed_pct)) / 100.0), 2
-            )
+    is_tpex = (stock_market or "").strip().upper() in {"TPEX", "OTC", "TWO"}
+    pct_a = 30.0 if is_tpex else 32.0
+    pct_b = 23.0 if is_tpex else 25.0
+    spread_b = 40.0 if is_tpex else 50.0
+
+    # 1. 固定觸發量門檻（完全獨立於當日成交量）
+    shares = get_issued_shares(stock_id, stock_market)
+    turnover_10pct_lots: Optional[int] = (
+        int(round((shares / 1000.0) * 0.10)) if shares and shares > 0 else None
+    )
+
+    ma60_vol_5x_lots: Optional[int] = None
+    if complete_quotes:
+        vols = [int(q.volume_lots) for q in complete_quotes[-60:] if q.volume_lots and int(q.volume_lots) > 0]
+        if vols:
+            avg_vol = sum(vols) / len(vols)
+            val = int(round(avg_vol * 5.0))
+            if val > 0:
+                ma60_vol_5x_lots = val
+
+    if not volume_required:
+        trigger_volume_lots = turnover_10pct_lots
+        trigger_volume_label = "純看價（不限成交量）"
+        volume_met = False
+    else:
+        if (
+            turnover_10pct_lots is not None
+            and turnover_10pct_lots > 0
+            and ma60_vol_5x_lots is not None
+            and ma60_vol_5x_lots > 0
+        ):
+            if ma60_vol_5x_lots < turnover_10pct_lots:
+                trigger_volume_lots = ma60_vol_5x_lots
+                trigger_volume_label = "60日均量5倍"
+            else:
+                trigger_volume_lots = turnover_10pct_lots
+                trigger_volume_label = "週轉10%門檻"
+        elif turnover_10pct_lots is not None and turnover_10pct_lots > 0:
+            trigger_volume_lots = turnover_10pct_lots
+            trigger_volume_label = "週轉10%門檻"
+        elif ma60_vol_5x_lots is not None and ma60_vol_5x_lots > 0:
+            trigger_volume_lots = ma60_vol_5x_lots
+            trigger_volume_label = "60日均量5倍"
         else:
-            clamped_pct = max(0.5, min(9.8, needed_pct if needed_pct > 0 else 3.0))
-            trigger_price = round(ref_close * (1.0 + clamped_pct / 100.0), 2)
-    else:
-        trigger_price = round(ref_close * 1.03, 2)
+            trigger_volume_lots = None
+            trigger_volume_label = "尚無量能基準"
 
-    distance_pct = round(((trigger_price - current_price) / current_price) * 100.0, 2)
+        effective_vol = max(int(current_volume_lots or 0), int(est_volume_lots or 0))
+        volume_met = bool(
+            trigger_volume_lots is not None
+            and trigger_volume_lots > 0
+            and effective_vol >= trigger_volume_lots
+        )
 
-    if quotes:
-        vols = [max(0, int(q.volume_lots or 0)) for q in quotes[-60:]]
-        avg_vol = sum(vols) / max(len(vols), 1)
-        trigger_volume_lots = max(int(round(avg_vol * 4.0)), int(current_volume_lots * 1.2), 500)
-    else:
-        trigger_volume_lots = max(int(current_volume_lots * 1.5), 1000)
-
-    if current_turnover_rate and current_turnover_rate > 0 and current_volume_lots > 0:
-        ratio = trigger_volume_lots / current_volume_lots
-        trigger_turnover_rate = round(max(5.0, min(20.0, current_turnover_rate * ratio)), 2)
+    if trigger_volume_lots and shares and shares > 0:
+        trigger_turnover_rate = round((trigger_volume_lots * 1000.0 / shares) * 100.0, 2)
+    elif trigger_volume_lots and trigger_volume_lots == turnover_10pct_lots:
+        trigger_turnover_rate = 10.0
     else:
         trigger_turnover_rate = 10.0
 
-    return trigger_price, distance_pct, trigger_volume_lots, trigger_turnover_rate
+    # 2. 預測觸發價精準倒推（每日漲跌幅百分比相加 + 高價股價差條款）
+    if current_price <= 0:
+        return {
+            "trigger_price": 0.0,
+            "distance_pct": 0.0,
+            "trigger_price_note": "",
+            "trigger_rule_tag": "標準漲幅",
+            "is_bearish_trigger": False,
+            "volume_required": volume_required,
+            "trigger_volume_lots": trigger_volume_lots,
+            "trigger_volume_label": trigger_volume_label,
+            "turnover_10pct_lots": turnover_10pct_lots,
+            "ma60_vol_5x_lots": ma60_vol_5x_lots,
+            "volume_met": volume_met,
+            "trigger_turnover_rate": trigger_turnover_rate,
+        }
+
+    if len(complete_quotes) >= 6:
+        p_prev = float(complete_quotes[-1].close)
+        c_d1 = float(complete_quotes[-5].close)
+        sum_5d_pct = 0.0
+        for idx in range(-5, 0):
+            c_i = float(complete_quotes[idx].close)
+            c_prev = float(complete_quotes[idx - 1].close)
+            if c_prev > 0:
+                sum_5d_pct += ((c_i - c_prev) / c_prev) * 100.0
+
+        limit_up = p_prev * 1.10
+        limit_down = p_prev * 0.90
+        is_bearish = sum_5d_pct < 0
+
+        if not is_bearish:
+            p_a = p_prev * (1.0 + (pct_a - sum_5d_pct) / 100.0)
+            p_b = max(p_prev * (1.0 + (pct_b - sum_5d_pct) / 100.0), c_d1 + spread_b)
+            if p_b <= p_a:
+                raw_trigger = p_b
+                trigger_rule_tag = "高價差條款"
+            else:
+                raw_trigger = p_a
+                trigger_rule_tag = "標準漲幅"
+
+            trigger_price = round(max(0.01, raw_trigger), 2)
+            if trigger_price <= limit_down:
+                trigger_price_note = "跌停仍達標"
+            elif trigger_price >= limit_up:
+                trigger_price_note = "漲停亦不達標"
+            else:
+                trigger_price_note = ""
+        else:
+            p_a = p_prev * (1.0 + (-pct_a - sum_5d_pct) / 100.0)
+            p_b = min(p_prev * (1.0 + (-pct_b - sum_5d_pct) / 100.0), c_d1 - spread_b)
+            if p_b >= p_a:
+                raw_trigger = p_b
+                trigger_rule_tag = "高價差條款"
+            else:
+                raw_trigger = p_a
+                trigger_rule_tag = "標準跌幅"
+
+            trigger_price = round(max(0.01, raw_trigger), 2)
+            if trigger_price >= limit_up:
+                trigger_price_note = "漲停仍達標"
+            elif trigger_price <= limit_down:
+                trigger_price_note = "跌停亦不達標"
+            else:
+                trigger_price_note = ""
+    else:
+        p_prev = float(complete_quotes[-1].close) if complete_quotes else current_price
+        trigger_price = round(p_prev * 1.098, 2)
+        trigger_price_note = ""
+        trigger_rule_tag = "日線不足"
+        is_bearish = False
+
+    distance_pct = round(((trigger_price - current_price) / current_price) * 100.0, 2)
+
+    return {
+        "trigger_price": trigger_price,
+        "distance_pct": distance_pct,
+        "trigger_price_note": trigger_price_note,
+        "trigger_rule_tag": trigger_rule_tag,
+        "is_bearish_trigger": is_bearish,
+        "volume_required": volume_required,
+        "trigger_volume_lots": trigger_volume_lots,
+        "trigger_volume_label": trigger_volume_label,
+        "turnover_10pct_lots": turnover_10pct_lots,
+        "ma60_vol_5x_lots": ma60_vol_5x_lots,
+        "volume_met": volume_met,
+        "trigger_turnover_rate": trigger_turnover_rate,
+    }
 
 
 def evaluate_predictions(
@@ -433,27 +559,54 @@ def evaluate_predictions(
             )
             turnover_rate = fallback_turnover
 
-        trigger_price, distance_pct, trigger_volume_lots, trigger_turnover_rate = (
-            _calculate_trigger_price_and_volume(
-                quotes=quotes,
-                current_price=current_price,
-                current_volume_lots=volume_lots,
-                current_turnover_rate=turnover_rate,
-                clause1_streak=clause1_streak,
+        official_warn = (
+            (official_info.get("warning_text") or "")
+            if (is_official and official_info)
+            else ""
+        )
+        pure_clause1_only = (
+            clause1_streak >= 1
+            and d_clause1 <= computed_days
+            and d_consec > d_clause1
+            and d_10d > d_clause1
+            and d_30d > d_clause1
+            and not any(
+                k in official_warn
+                for k in ("五", "5", "十", "10", "三十", "30", "第三", "第四", "週轉", "成交量")
             )
         )
+        volume_required = not pure_clause1_only
 
-        is_tingpai_reached = bool(
-            days_to_disposition == 1
+        trig = _calculate_trigger_price_and_volume(
+            quotes=quotes,
+            stock_id=stock_id,
+            stock_market=stock_market,
+            current_price=current_price,
+            current_volume_lots=volume_lots,
+            est_volume_lots=est_volume_lots,
+            volume_required=volume_required,
+            today_tw=today_tw,
+        )
+        trigger_price = trig["trigger_price"]
+        distance_pct = trig["distance_pct"]
+        trigger_volume_lots = trig["trigger_volume_lots"]
+        trigger_turnover_rate = trig["trigger_turnover_rate"]
+
+        price_met = bool(
+            current_price > 0
+            and trigger_price > 0
             and (
-                (current_price > 0 and current_price >= trigger_price)
-                or (
-                    trigger_volume_lots > 0
-                    and est_volume_lots >= trigger_volume_lots
-                    and distance_pct <= 1.0
-                )
+                current_price <= trigger_price
+                if trig["is_bearish_trigger"]
+                else current_price >= trigger_price
             )
         )
+        vol_reached = bool(
+            volume_required
+            and trig["volume_met"]
+            and abs(distance_pct) <= 3.0
+        )
+        is_tingpai_reached = bool(days_to_disposition == 1 and (price_met or vol_reached))
 
         if is_upcoming:
             status_light = "RED"
@@ -516,7 +669,14 @@ def evaluate_predictions(
                 "trigger_rule": " / ".join(matched_rules),
                 "trigger_price": trigger_price,
                 "distance_to_trigger_price_pct": distance_pct,
+                "trigger_price_note": trig["trigger_price_note"],
+                "trigger_rule_tag": trig["trigger_rule_tag"],
+                "volume_required": trig["volume_required"],
                 "trigger_volume_lots": trigger_volume_lots,
+                "trigger_volume_label": trig["trigger_volume_label"],
+                "turnover_10pct_lots": trig["turnover_10pct_lots"],
+                "ma60_vol_5x_lots": trig["ma60_vol_5x_lots"],
+                "volume_met": trig["volume_met"],
                 "trigger_turnover_rate": trigger_turnover_rate,
                 "is_tingpai_reached": is_tingpai_reached,
                 "status_light": status_light,
