@@ -23,7 +23,9 @@ class PredictionItem(BaseModel):
     current_price: float
     change_pct: float
     volume_lots: int
+    current_volume: int = 0
     est_volume_lots: int
+    estimated_volume: int = 0
     turnover_rate: float
     attention_streak: int
     attention_clause1_streak: int
@@ -252,7 +254,10 @@ class RealtimeQuoteItem(BaseModel):
     price: float
     change_pct: float
     volume_lots: int
+    current_volume: int = 0
     est_volume_lots: int
+    estimated_volume: int = 0
+    turnover_rate: float = 0.0
     is_tingpai_reached: bool
 
 

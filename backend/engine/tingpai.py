@@ -11,6 +11,7 @@ from typing import Any, Optional
 from sqlalchemy import desc, select
 from sqlalchemy.orm import Session
 
+from backend.crawler.issued_shares import compute_turnover_rate
 from backend.crawler.tpex import TPExCrawler
 from backend.crawler.trading_flags import get_trading_flags
 from backend.crawler.twse import TWSECrawler
@@ -418,20 +419,19 @@ def evaluate_predictions(
             )
         )
         est_volume_lots = int(rt.get("est_volume_lots") or volume_lots)
-        base_turnover = float(
-            (
-                latest_q.turnover_rate
-                if latest_q and latest_q.turnover_rate is not None
-                else (latest_att.turnover_rate if latest_att else None)
-            )
-            or 0.0
-        )
-        if rt and base_turnover > 0 and latest_q and (latest_q.volume_lots or 0) > 0:
-            turnover_rate = round(
-                base_turnover * (est_volume_lots / max(int(latest_q.volume_lots), 1)), 2
-            )
+        computed_turnover = compute_turnover_rate(volume_lots, stock_id, stock_market)
+        if computed_turnover > 0:
+            turnover_rate = computed_turnover
         else:
-            turnover_rate = base_turnover
+            fallback_turnover = float(
+                (
+                    latest_q.turnover_rate
+                    if latest_q and latest_q.turnover_rate is not None
+                    else (latest_att.turnover_rate if latest_att else None)
+                )
+                or 0.0
+            )
+            turnover_rate = fallback_turnover
 
         trigger_price, distance_pct, trigger_volume_lots, trigger_turnover_rate = (
             _calculate_trigger_price_and_volume(
@@ -496,7 +496,9 @@ def evaluate_predictions(
                 "current_price": round(current_price, 2),
                 "change_pct": round(change_pct, 2),
                 "volume_lots": volume_lots,
+                "current_volume": volume_lots,
                 "est_volume_lots": est_volume_lots,
+                "estimated_volume": est_volume_lots,
                 "turnover_rate": round(turnover_rate, 2),
                 "attention_streak": streak,
                 "attention_clause1_streak": clause1_streak,
@@ -532,6 +534,8 @@ def evaluate_predictions(
         )
     elif sort_by == "change_desc":
         items.sort(key=lambda x: x["change_pct"], reverse=True)
+    elif sort_by == "volume_desc":
+        items.sort(key=lambda x: x["volume_lots"], reverse=True)
     else:
         items.sort(
             key=lambda x: (

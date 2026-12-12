@@ -15,6 +15,7 @@ from sqlalchemy import desc, func, select, text, update
 from sqlalchemy.orm import Session
 
 from backend.api.auth import require_auth
+from backend.crawler.issued_shares import compute_turnover_rate
 from backend.crawler.trading_flags import get_trading_flags
 from backend.api.schemas import (
     AdminSyncResponse,
@@ -260,7 +261,10 @@ def get_dispositions(
                 "ma20_slope": float(latest_q.ma20_slope) if latest_q and latest_q.ma20_slope is not None else None,
                 "bb_position": float(latest_q.bb_position) if latest_q and latest_q.bb_position is not None else None,
                 "volume_lots": volume_lots,
-                "turnover_rate": float(latest_q.turnover_rate or 0.0) if latest_q else 0.0,
+                "turnover_rate": (
+                    compute_turnover_rate(volume_lots, d.stock_id, d.market)
+                    or (float(latest_q.turnover_rate or 0.0) if latest_q else 0.0)
+                ),
                 "reason": d.reason,
                 "trading_flags": get_trading_flags(d.stock_id),
                 "updated_at": _taipei_now_iso(),
@@ -534,13 +538,18 @@ def _build_realtime_payload(db: Session, stock_ids_param: Optional[str]) -> dict
         q = rt_map.get(sid)
         if not q:
             continue
+        vol = int(q.get("volume_lots", 0))
+        est_vol = int(q.get("est_volume_lots", vol))
         quotes_list.append(
             {
                 "stock_id": sid,
                 "price": round(float(q.get("price", 0.0)), 2),
                 "change_pct": round(float(q.get("change_pct", 0.0)), 2),
-                "volume_lots": int(q.get("volume_lots", 0)),
-                "est_volume_lots": int(q.get("est_volume_lots", q.get("volume_lots", 0))),
+                "volume_lots": vol,
+                "current_volume": vol,
+                "est_volume_lots": est_vol,
+                "estimated_volume": est_vol,
+                "turnover_rate": compute_turnover_rate(vol, sid),
                 "is_tingpai_reached": bool(tingpai_reached_map.get(sid, False)),
             }
         )

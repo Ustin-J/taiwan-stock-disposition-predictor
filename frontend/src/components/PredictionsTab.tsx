@@ -55,6 +55,7 @@ export function PredictionsTab({
   const [syncMessage, setSyncMessage] = useState<string>("");
   const [error, setError] = useState<string | null>(null);
   const [polling, setPolling] = useState(true);
+  const [isMarketOpen, setIsMarketOpen] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [lastPolled, setLastPolled] = useState<string>("");
 
@@ -72,6 +73,7 @@ export function PredictionsTab({
       setDataDate(res.data.data_date);
       setIsInitializing(Boolean(res.data.is_initializing));
       setSyncMessage(res.data.sync_message || "");
+      setIsMarketOpen(Boolean(res.data.is_market_open));
       onDataSourceChange(res.source);
       onMarketOpenChange(res.data.is_market_open);
       const nowStr = new Date().toLocaleTimeString("zh-TW", { hour12: false });
@@ -114,6 +116,7 @@ export function PredictionsTab({
     if (ids.length === 0) return;
     try {
       const res = await getRealtimeQuotes({ stock_ids: ids });
+      setIsMarketOpen(Boolean(res.data.is_market_open));
       onMarketOpenChange(res.data.is_market_open);
       const polledStr = new Date(res.data.last_updated).toLocaleTimeString("zh-TW", {
         hour12: false,
@@ -133,12 +136,20 @@ export function PredictionsTab({
                   (((item.trigger_price - q.price) / q.price) * 100).toFixed(2)
                 )
               : item.distance_to_trigger_price_pct;
+          const liveVol = q.current_volume ?? q.volume_lots;
+          const liveEstVol = q.estimated_volume ?? q.est_volume_lots;
           return {
             ...item,
             current_price: q.price,
             change_pct: q.change_pct,
-            volume_lots: q.volume_lots,
-            est_volume_lots: q.est_volume_lots,
+            volume_lots: liveVol,
+            current_volume: liveVol,
+            est_volume_lots: liveEstVol,
+            estimated_volume: liveEstVol,
+            turnover_rate:
+              q.turnover_rate !== undefined && q.turnover_rate > 0
+                ? q.turnover_rate
+                : item.turnover_rate,
             is_tingpai_reached: reached,
             distance_to_trigger_price_pct: distPct,
             status_light: reached
@@ -233,6 +244,7 @@ export function PredictionsTab({
             <option value="distance_asc">排序：距離觸發價最近</option>
             <option value="streak_desc">排序：連次最高</option>
             <option value="change_desc">排序：漲幅最高</option>
+            <option value="volume_desc">排序：成交量最大 (由大到小)</option>
           </select>
 
           {/* Show All Toggle */}
@@ -328,7 +340,7 @@ export function PredictionsTab({
               <tr className="border-b border-[#1F2737] bg-[#161B26] text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
                 <th className="py-3 px-4 sticky left-0 z-10 bg-[#161B26] whitespace-nowrap">股票名稱 / 代碼</th>
                 <th className="py-3 px-3 text-right">現價 / 漲幅</th>
-                <th className="py-3 px-3 text-right">預估量 / 週轉率</th>
+                <th className="py-3 px-3 text-right">成交量 / 週轉率</th>
                 <th className="py-3 px-3">連次 / 犯次</th>
                 <th className="py-3 px-3 text-right">月線斜率 / 布林位階</th>
                 <th className="py-3 px-3 text-right">預測觸發價 / 距離</th>
@@ -397,14 +409,35 @@ export function PredictionsTab({
                         </div>
                       </td>
 
-                      {/* Est Vol & Turnover */}
+                      {/* Volume, Est Vol & Turnover */}
                       <td className="py-3 px-3 text-right font-mono tabular-nums">
-                        <div className="text-slate-200">
-                          {isValidNumber(item.est_volume_lots) ? item.est_volume_lots.toLocaleString() : "-"} 張
-                        </div>
-                        <div className="text-[11px] text-slate-400">
-                          週轉 {formatFixed(item.turnover_rate, 2, "%")}
-                        </div>
+                        {(() => {
+                          const curVol = item.current_volume ?? item.volume_lots;
+                          const estVol = item.estimated_volume ?? item.est_volume_lots;
+                          const isHighTurnover =
+                            isValidNumber(item.turnover_rate) && item.turnover_rate >= 10.0;
+                          return (
+                            <>
+                              <div className="text-sm font-bold text-slate-100">
+                                {isValidNumber(curVol) ? curVol.toLocaleString() : "-"} 張
+                              </div>
+                              {isMarketOpen && isValidNumber(estVol) && estVol !== curVol && (
+                                <div className="text-[11px] text-slate-400">
+                                  估 {estVol.toLocaleString()} 張
+                                </div>
+                              )}
+                              <div
+                                className={`text-[11px] ${
+                                  isHighTurnover
+                                    ? "text-amber-400 font-semibold"
+                                    : "text-slate-400"
+                                }`}
+                              >
+                                週轉 {formatFixed(item.turnover_rate, 2, "%")}
+                              </div>
+                            </>
+                          );
+                        })()}
                       </td>
 
                       {/* Streak & Offense */}

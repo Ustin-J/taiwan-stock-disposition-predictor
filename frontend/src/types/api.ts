@@ -1,6 +1,6 @@
 export type MarketType = "ALL" | "TWSE" | "TPEX";
 export type PredictionRuleType = "ALL" | "CLAUSE_1" | "CONSECUTIVE" | "CUMULATIVE";
-export type PredictionSortBy = "days_asc" | "distance_asc" | "streak_desc" | "change_desc";
+export type PredictionSortBy = "days_asc" | "distance_asc" | "streak_desc" | "change_desc" | "volume_desc";
 
 export type DispositionInterval = "ALL" | "2" | "5" | "20";
 export type DispositionTotalDays = "ALL" | "5" | "7";
@@ -36,7 +36,9 @@ export interface PredictionItem {
   current_price: number;
   change_pct: number;
   volume_lots: number;
+  current_volume?: number;
   est_volume_lots: number;
+  estimated_volume?: number;
   turnover_rate: number;
   attention_streak: number;
   attention_clause1_streak: number;
@@ -257,7 +259,10 @@ export interface RealtimeQuoteItem {
   price: number;
   change_pct: number;
   volume_lots: number;
+  current_volume?: number;
   est_volume_lots: number;
+  estimated_volume?: number;
+  turnover_rate?: number;
   is_tingpai_reached: boolean;
 }
 

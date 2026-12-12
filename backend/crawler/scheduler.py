@@ -245,6 +245,7 @@ def start_scheduler() -> BackgroundScheduler:
         replace_existing=True,
     )
 
+    from backend.crawler.issued_shares import refresh_issued_shares
     from backend.crawler.trading_flags import refresh_trading_flags
 
     scheduler.add_job(
@@ -263,6 +264,24 @@ def start_scheduler() -> BackgroundScheduler:
         ),
         id="trading_flags_post_market",
         name="Trading Flags Post-Market Refresh (18:30 Asia/Taipei)",
+        replace_existing=True,
+    )
+    scheduler.add_job(
+        refresh_issued_shares,
+        trigger=CronTrigger(
+            day_of_week="mon-fri", hour=8, minute=30, timezone="Asia/Taipei"
+        ),
+        id="issued_shares_pre_market",
+        name="Issued Shares Pre-Market Refresh (08:30 Asia/Taipei)",
+        replace_existing=True,
+    )
+    scheduler.add_job(
+        refresh_issued_shares,
+        trigger=CronTrigger(
+            day_of_week="mon-fri", hour=18, minute=30, timezone="Asia/Taipei"
+        ),
+        id="issued_shares_post_market",
+        name="Issued Shares Post-Market Refresh (18:30 Asia/Taipei)",
         replace_existing=True,
     )
     scheduler.start()

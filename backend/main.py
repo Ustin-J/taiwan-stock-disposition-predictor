@@ -33,6 +33,7 @@ def _bootstrap_empty_db_in_background() -> None:
         from datetime import datetime, timedelta, timezone
 
         from backend.crawler.backfill import run_backfill
+        from backend.crawler.issued_shares import refresh_issued_shares
         from backend.crawler.scheduler import (
             refresh_closing_quotes_cache_job,
             run_announcement_sync,
@@ -57,8 +58,9 @@ def _bootstrap_empty_db_in_background() -> None:
                 set_sync_state(stage="正在補齊近期日線與收盤報價...")
                 sync_missing_recent_quotes(db, lookback_weekdays=3)
                 refresh_closing_quotes_cache_job()
-                set_sync_state(stage="正在更新資／券／沖／期交易資格名單...")
+                set_sync_state(stage="正在更新資／券／沖／期與已發行股數名單...")
                 refresh_trading_flags()
+                refresh_issued_shares()
                 return
 
         logger.info("Empty database detected on startup; running background backfill...")
@@ -70,6 +72,7 @@ def _bootstrap_empty_db_in_background() -> None:
         set_sync_state(stage="正在預熱最新報價與交易資格名單...")
         refresh_closing_quotes_cache_job()
         refresh_trading_flags()
+        refresh_issued_shares()
         logger.info("Background startup backfill completed.")
     except Exception as exc:
         logger.warning("Background startup backfill failed: %s", exc)
