@@ -30,14 +30,17 @@ _scheduler: Optional[BackgroundScheduler] = None
 
 
 def run_daily_sync(
-    db: Optional[Session] = None, target_date: Optional[date] = None
+    db: Optional[Session] = None,
+    target_date: Optional[date] = None,
+    att_lookback_days: int = 45,
+    disp_lookback_days: int = 45,
 ) -> dict[str, Any]:
     """Crawl today's TWSE & TPEx quotes, attentions, dispositions, and update indicators."""
     owns_session = db is None
     session = db if db is not None else SessionLocal()
     eff_date = target_date or datetime.now(TAIPEI_TZ).date()
-    att_lookback_start = eff_date - timedelta(days=15)
-    disp_lookback_start = eff_date - timedelta(days=25)
+    att_lookback_start = eff_date - timedelta(days=att_lookback_days)
+    disp_lookback_start = eff_date - timedelta(days=disp_lookback_days)
 
     try:
         twse = TWSECrawler()
@@ -75,7 +78,10 @@ def run_daily_sync(
 
 
 def run_announcement_sync(
-    db: Optional[Session] = None, target_date: Optional[date] = None
+    db: Optional[Session] = None,
+    target_date: Optional[date] = None,
+    att_lookback_days: int = 45,
+    disp_lookback_days: int = 45,
 ) -> dict[str, Any]:
     """Lightweight sync for 17:00-21:00 post-market announcements & manual refresh."""
     from backend.engine.alerts_engine import evaluate_all_alerts
@@ -84,8 +90,8 @@ def run_announcement_sync(
     owns_session = db is None
     session = db if db is not None else SessionLocal()
     eff_date = target_date or datetime.now(TAIPEI_TZ).date()
-    att_lookback_start = eff_date - timedelta(days=10)
-    disp_lookback_start = eff_date - timedelta(days=20)
+    att_lookback_start = eff_date - timedelta(days=att_lookback_days)
+    disp_lookback_start = eff_date - timedelta(days=disp_lookback_days)
 
     try:
         invalidate_official_tingpai_cache()

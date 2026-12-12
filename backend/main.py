@@ -6,7 +6,7 @@ from contextlib import asynccontextmanager
 import logging
 from pathlib import Path
 import threading
-from typing import AsyncGenerator
+from typing import Any, AsyncGenerator
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -20,92 +20,190 @@ logger = logging.getLogger(__name__)
 FRONTEND_OUT_DIR = Path(__file__).resolve().parent.parent / "frontend" / "out"
 
 
+def _collect_monitored_stock_market_map(db: Any, today_tw: Any) -> dict[str, str]:
+    """Collect active/recent disposition & attention stocks for fast K-line sync."""
+    from datetime import timedelta
+
+    from sqlalchemy import select
+
+    from backend.db.models import AttentionHistory, DispositionHistory
+
+    stock_market_map: dict[str, str] = {}
+
+    disp_cutoff = today_tw - timedelta(days=45)
+    disp_rows = db.execute(
+        select(DispositionHistory.stock_id, DispositionHistory.market).where(
+            DispositionHistory.end_date >= disp_cutoff
+        )
+    ).all()
+    for sid, mkt in disp_rows:
+        if sid and mkt:
+            stock_market_map[sid] = mkt
+
+    att_cutoff = today_tw - timedelta(days=7)
+    att_rows = db.execute(
+        select(AttentionHistory.stock_id, AttentionHistory.market).where(
+            AttentionHistory.announce_date >= att_cutoff
+        )
+    ).all()
+    for sid, mkt in att_rows:
+        if sid and mkt and sid not in stock_market_map:
+            stock_market_map[sid] = mkt
+
+    return stock_market_map
+
+
 def _run_phase1_core_sync(is_retry: bool = False) -> int:
-    """Phase 1: Fast core startup (10-20s) with independent fault-tolerant steps."""
+    """Phase 1: Fast complete startup (< 25s) with 45-day notices, 3mo K-lines, base prices, flags & alerts."""
+    from concurrent.futures import ThreadPoolExecutor
     from datetime import datetime, timedelta, timezone
     import time as pytime
 
     from sqlalchemy import func, select
 
+    from backend.crawler.backfill import populate_disposition_base_prices
     from backend.crawler.issued_shares import refresh_issued_shares
-    from backend.crawler.scheduler import (
-        refresh_closing_quotes_cache_job,
-        run_announcement_sync,
-        run_daily_sync,
-    )
+    from backend.crawler.scheduler import refresh_closing_quotes_cache_job
+    from backend.crawler.tpex import TPExCrawler
     from backend.crawler.trading_flags import refresh_trading_flags
-    from backend.db.crud import refresh_disposition_active_flags
+    from backend.crawler.twse import TWSECrawler
+    from backend.db.crud import (
+        bulk_upsert_attention_history,
+        bulk_upsert_disposition_history,
+        refresh_disposition_active_flags,
+    )
     from backend.db.database import SessionLocal
-    from backend.db.models import DailyQuote, DispositionHistory
+    from backend.db.models import DispositionHistory
     from backend.engine.alerts_engine import evaluate_all_alerts
+    from backend.engine.tingpai import invalidate_official_tingpai_cache
     from backend.sync_state import set_sync_state
 
     today_tw = datetime.now(timezone(timedelta(hours=8))).date()
     tag = "retry" if is_retry else "startup"
+    phase1_t0 = pytime.monotonic()
 
-    # Step 1: Active disposition flags + official announcements + latest 1-day daily sync
-    set_sync_state(stage="正在同步最新處置公告、注意股與日線...")
+    # Launch independent metadata caches (trading flags & issued shares) in parallel
+    meta_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="phase1-meta")
+    flags_future = meta_executor.submit(refresh_trading_flags)
+    shares_future = meta_executor.submit(refresh_issued_shares)
+
+    # Step 1: 45-day official attention notices + dispositions (TWSE & TPEx in parallel)
+    set_sync_state(stage="正在同步近45日注意股與處置公告...")
     t0 = pytime.monotonic()
     try:
+        invalidate_official_tingpai_cache()
+        start_45d = today_tw - timedelta(days=45)
+
+        def _fetch_twse() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+            twse = TWSECrawler(rate_limit_sec=0.3)
+            return twse.fetch_attention_notices(start_45d, today_tw), twse.fetch_dispositions(
+                start_45d, today_tw
+            )
+
+        def _fetch_tpex() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+            tpex = TPExCrawler(rate_limit_sec=0.3)
+            return tpex.fetch_attention_notices(start_45d, today_tw), tpex.fetch_dispositions(
+                start_45d, today_tw
+            )
+
+        with ThreadPoolExecutor(max_workers=2, thread_name_prefix="phase1-crawl") as crawl_pool:
+            twse_fut = crawl_pool.submit(_fetch_twse)
+            tpex_fut = crawl_pool.submit(_fetch_tpex)
+            twse_att, twse_disp = twse_fut.result()
+            tpex_att, tpex_disp = tpex_fut.result()
+
+        attentions = twse_att + tpex_att
+        dispositions = twse_disp + tpex_disp
+
         with SessionLocal() as db:
+            att_saved = bulk_upsert_attention_history(db, attentions)
+            disp_saved = bulk_upsert_disposition_history(db, dispositions)
             refresh_disposition_active_flags(db, today_tw)
-            run_announcement_sync(db=db, target_date=today_tw)
-            latest_q_date = db.scalar(select(func.max(DailyQuote.trade_date)))
-            if latest_q_date is None or latest_q_date < (today_tw - timedelta(days=3)):
-                run_daily_sync(db=db, target_date=today_tw)
-        logger.info("[Phase1:%s] Step 1 (announcements & core sync) done in %.2fs", tag, pytime.monotonic() - t0)
+
+        logger.info(
+            "[Phase1:%s] Step 1 (45d notices=%d, disp=%d) done in %.2fs",
+            tag,
+            att_saved,
+            disp_saved,
+            pytime.monotonic() - t0,
+        )
     except Exception as exc:
         logger.warning("[Phase1:%s] Step 1 failed: %s", tag, exc)
         set_sync_state(last_error=f"Step1: {exc}")
 
-    pytime.sleep(0.4)
+    # Step 2: Fast 3-month K-line & indicator sync for monitored stocks
+    set_sync_state(stage="正在高速補齊監控股3個月K線與技術指標...")
+    t0 = pytime.monotonic()
+    try:
+        from backend.crawler.fast_kline import sync_target_stocks_klines
 
-    # Step 2: Closing / intraday realtime quotes cache
+        with SessionLocal() as db:
+            stock_market_map = _collect_monitored_stock_market_map(db, today_tw)
+            kline_res = sync_target_stocks_klines(db, stock_market_map, include_db_targets=False)
+        logger.info(
+            "[Phase1:%s] Step 2 (fast_kline stocks=%d, res=%s) done in %.2fs",
+            tag,
+            len(stock_market_map),
+            kline_res,
+            pytime.monotonic() - t0,
+        )
+    except Exception as exc:
+        logger.warning("[Phase1:%s] Step 2 (fast_kline) failed: %s", tag, exc)
+        set_sync_state(last_error=f"Step2: {exc}")
+
+    # Step 3: Disposition base price recalculation (after K-lines are populated)
+    set_sync_state(stage="正在精準重算處置基準價...")
+    t0 = pytime.monotonic()
+    try:
+        with SessionLocal() as db:
+            base_updated = populate_disposition_base_prices(db, refresh_recent=True)
+        logger.info(
+            "[Phase1:%s] Step 3 (base_prices updated=%d) done in %.2fs",
+            tag,
+            base_updated,
+            pytime.monotonic() - t0,
+        )
+    except Exception as exc:
+        logger.warning("[Phase1:%s] Step 3 (base_prices) failed: %s", tag, exc)
+        set_sync_state(last_error=f"Step3: {exc}")
+
+    # Step 4: Closing / intraday realtime quotes cache
     set_sync_state(stage="正在抓取最新收盤與即時報價...")
     t0 = pytime.monotonic()
     try:
         refresh_closing_quotes_cache_job()
-        logger.info("[Phase1:%s] Step 2 (realtime quotes) done in %.2fs", tag, pytime.monotonic() - t0)
-    except Exception as exc:
-        logger.warning("[Phase1:%s] Step 2 failed: %s", tag, exc)
-        set_sync_state(last_error=f"Step2: {exc}")
-
-    pytime.sleep(0.4)
-
-    # Step 3: Trading flags (資/券/沖/期)
-    set_sync_state(stage="正在載入資／券／沖／期交易資格名單...")
-    t0 = pytime.monotonic()
-    try:
-        refresh_trading_flags()
-        logger.info("[Phase1:%s] Step 3 (trading flags) done in %.2fs", tag, pytime.monotonic() - t0)
-    except Exception as exc:
-        logger.warning("[Phase1:%s] Step 3 failed: %s", tag, exc)
-        set_sync_state(last_error=f"Step3: {exc}")
-
-    pytime.sleep(0.4)
-
-    # Step 4: Issued shares (turnover denominator)
-    set_sync_state(stage="正在載入上市櫃已發行普通股數...")
-    t0 = pytime.monotonic()
-    try:
-        refresh_issued_shares()
-        logger.info("[Phase1:%s] Step 4 (issued shares) done in %.2fs", tag, pytime.monotonic() - t0)
+        logger.info("[Phase1:%s] Step 4 (realtime quotes) done in %.2fs", tag, pytime.monotonic() - t0)
     except Exception as exc:
         logger.warning("[Phase1:%s] Step 4 failed: %s", tag, exc)
         set_sync_state(last_error=f"Step4: {exc}")
 
-    pytime.sleep(0.4)
+    # Step 5 & 6: Await parallel trading flags & issued shares caches
+    set_sync_state(stage="正在確認資／券／沖／期與已發行股數快取...")
+    try:
+        flags_future.result(timeout=20)
+    except Exception as exc:
+        logger.warning("[Phase1:%s] Step 5 (trading flags) failed: %s", tag, exc)
+        set_sync_state(last_error=f"Step5: {exc}")
+    try:
+        shares_future.result(timeout=20)
+    except Exception as exc:
+        logger.warning("[Phase1:%s] Step 6 (issued shares) failed: %s", tag, exc)
+        set_sync_state(last_error=f"Step6: {exc}")
+    finally:
+        meta_executor.shutdown(wait=False)
 
-    # Step 5: Strategy alerts evaluation
+    # Step 7: Strategy alerts evaluation
     set_sync_state(stage="正在重算處置策略警示...")
     t0 = pytime.monotonic()
     try:
         with SessionLocal() as db:
             evaluate_all_alerts(db)
-        logger.info("[Phase1:%s] Step 5 (alerts) done in %.2fs", tag, pytime.monotonic() - t0)
+        logger.info("[Phase1:%s] Step 7 (alerts) done in %.2fs", tag, pytime.monotonic() - t0)
     except Exception as exc:
-        logger.warning("[Phase1:%s] Step 5 failed: %s", tag, exc)
-        set_sync_state(last_error=f"Step5: {exc}")
+        logger.warning("[Phase1:%s] Step 7 failed: %s", tag, exc)
+        set_sync_state(last_error=f"Step7: {exc}")
+
+    logger.info("[Phase1:%s] Total Phase 1 completed in %.2fs", tag, pytime.monotonic() - phase1_t0)
 
     active_cnt = 0
     try:
@@ -125,13 +223,14 @@ def _run_phase1_core_sync(is_retry: bool = False) -> int:
 
 
 def _run_phase2_backfill_if_needed() -> None:
-    """Phase 2: Background 35-day historical backfill if DB has < 30 trading days."""
+    """Phase 2: Lightweight fallback if Phase 1 fast K-line sync left < 30 trading days."""
+    from datetime import datetime, timedelta, timezone
+    import os
     import time as pytime
 
     from sqlalchemy import func, select
 
     from backend.crawler.backfill import (
-        compute_all_indicators,
         populate_disposition_base_prices,
         run_backfill,
     )
@@ -147,15 +246,19 @@ def _run_phase2_backfill_if_needed() -> None:
                 logger.info("[Phase2] DB already has %d trading days; skipping backfill.", distinct_days)
                 return
 
-        logger.info("[Phase2] DB has %d trading days (< 30); starting 35-day background backfill...", distinct_days)
+        if os.getenv("RENDER"):
+            logger.info("[Phase2] Running on Render with %d trading days; skipping heavy full-market crawl.", distinct_days)
+            return
+
+        logger.info("[Phase2] DB has %d trading days (< 30); running lightweight 5-day backfill...", distinct_days)
         set_sync_state(is_backfilling=True)
         t0 = pytime.monotonic()
+        today_tw = datetime.now(timezone(timedelta(hours=8))).date()
         with SessionLocal() as db:
-            run_backfill(db, days=35, rate_limit_sec=0.45)
+            run_backfill(db, days=5, end_date=today_tw, rate_limit_sec=0.45)
             populate_disposition_base_prices(db, refresh_recent=True)
-            compute_all_indicators(db)
             evaluate_all_alerts(db)
-        logger.info("[Phase2] Historical backfill completed in %.2fs", pytime.monotonic() - t0)
+        logger.info("[Phase2] Lightweight backfill completed in %.2fs", pytime.monotonic() - t0)
     except Exception as exc:
         logger.warning("[Phase2] Background backfill failed: %s", exc)
         set_sync_state(last_error=f"Phase2: {exc}")

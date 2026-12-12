@@ -219,19 +219,26 @@ class TWSECrawler:
             time.sleep(self.rate_limit_sec - elapsed)
         self._last_request_ts = time.monotonic()
 
-    def _get_json(self, path: str, params: dict[str, Any]) -> Optional[dict[str, Any]]:
-        self._throttle()
+    def _get_json(
+        self, path: str, params: dict[str, Any], retries: int = 2
+    ) -> Optional[dict[str, Any]]:
         url = f"{self.BASE_URL}{path}"
-        try:
-            resp = self.session.get(url, params=params, timeout=self.timeout)
-            resp.raise_for_status()
-            data = resp.json()
-            if not isinstance(data, dict):
+        for attempt in range(retries):
+            self._throttle()
+            try:
+                resp = self.session.get(url, params=params, timeout=self.timeout)
+                resp.raise_for_status()
+                data = resp.json()
+                if not isinstance(data, dict):
+                    return None
+                return data
+            except Exception as exc:
+                if attempt < retries - 1:
+                    time.sleep(0.8)
+                    continue
+                logger.warning("TWSE request failed (%s): %s", url, exc)
                 return None
-            return data
-        except Exception as exc:
-            logger.warning("TWSE request failed (%s): %s", url, exc)
-            return None
+        return None
 
     def fetch_attention_notices(
         self, start_date: date, end_date: date
@@ -354,7 +361,7 @@ class TWSECrawler:
         if not rows:
             return []
         today = datetime.now(TAIPEI_TZ).date()
-        results: list[dict[str, Any]] = []
+        merged: dict[tuple[str, date], dict[str, Any]] = {}
 
         for row in rows:
             if len(row) < 6:
@@ -386,25 +393,24 @@ class TWSECrawler:
                 d_start, d_end, f"{measure} {content} {reason}", offense_type
             )
 
-            results.append(
-                {
-                    "stock_id": stock_id,
-                    "stock_name": stock_name,
-                    "market": "TWSE",
-                    "announce_date": ann_date,
-                    "start_date": d_start,
-                    "end_date": d_end,
-                    "total_days": total_days,
-                    "matching_interval_min": interval,
-                    "offense_type": offense_type,
-                    "disposition_count": disp_count,
-                    "base_close_price": None,
-                    "reason": reason or content or "達處置交易資訊標準",
-                    "measure_summary": measure or content or f"每{interval}分鐘撮合一次",
-                    "is_active": d_start <= today <= d_end,
-                    "raw_payload": {"fields": fields, "row": row},
-                }
-            )
+            merged[(stock_id, d_start)] = {
+                "stock_id": stock_id,
+                "stock_name": stock_name,
+                "market": "TWSE",
+                "announce_date": ann_date,
+                "start_date": d_start,
+                "end_date": d_end,
+                "total_days": total_days,
+                "matching_interval_min": interval,
+                "offense_type": offense_type,
+                "disposition_count": disp_count,
+                "base_close_price": None,
+                "reason": reason or content or "達處置交易資訊標準",
+                "measure_summary": measure or content or f"每{interval}分鐘撮合一次",
+                "is_active": d_start <= today <= d_end,
+                "raw_payload": {"fields": fields, "row": row},
+            }
+        results = list(merged.values())
         upcoming_cnt = sum(1 for r in results if r["start_date"] > today)
         logger.info(
             "TWSE fetch_dispositions: total=%d, upcoming(start_date>%s)=%d",

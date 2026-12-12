@@ -83,30 +83,110 @@ def compute_all_indicators(db: Session) -> int:
     return total_updated
 
 
+BASE_PRICE_MAX_GAP_DAYS = 7
+
+
+def _fetch_single_stock_yfinance_quotes(
+    db: Session, stock_id: str, stock_name: str, market: str
+) -> int:
+    """Fetch 3-month unadjusted daily quotes for a single stock via yfinance and upsert."""
+    try:
+        import yfinance as yf
+    except ImportError:
+        logger.warning("yfinance not installed; cannot backfill single stock %s", stock_id)
+        return 0
+
+    suffix = ".TWO" if str(market).upper() == "TPEX" else ".TW"
+    ticker_sym = f"{stock_id}{suffix}"
+    try:
+        hist = yf.Ticker(ticker_sym).history(period="3mo", auto_adjust=False)
+    except Exception as exc:
+        logger.warning("yfinance fetch failed for %s: %s", ticker_sym, exc)
+        return 0
+
+    if hist is None or hist.empty:
+        return 0
+
+    rows: list[dict[str, Any]] = []
+    for idx, rec in hist.iterrows():
+        close_val = rec.get("Close")
+        if close_val is None or pd.isna(close_val) or float(close_val) <= 0:
+            continue
+        close_f = round(float(close_val), 2)
+        open_val = rec.get("Open")
+        high_val = rec.get("High")
+        low_val = rec.get("Low")
+        vol_val = rec.get("Volume")
+        open_f = round(float(open_val), 2) if open_val is not None and pd.notna(open_val) else close_f
+        high_f = round(float(high_val), 2) if high_val is not None and pd.notna(high_val) else close_f
+        low_f = round(float(low_val), 2) if low_val is not None and pd.notna(low_val) else close_f
+        vol_lots = int(round(float(vol_val) / 1000.0)) if vol_val is not None and pd.notna(vol_val) else 0
+        trade_day = idx.date() if hasattr(idx, "date") else pd.Timestamp(idx).date()
+        rows.append(
+            {
+                "stock_id": stock_id,
+                "stock_name": stock_name,
+                "market": str(market).upper(),
+                "trade_date": trade_day,
+                "open": open_f,
+                "high": high_f,
+                "low": low_f,
+                "close": close_f,
+                "volume_lots": max(0, vol_lots),
+            }
+        )
+
+    if not rows:
+        return 0
+    return bulk_upsert_daily_quotes(db, rows)
+
+
+def _find_prev_trading_quote(db: Session, stock_id: str, start_date: date) -> Optional[DailyQuote]:
+    """Return the latest DailyQuote strictly before start_date within BASE_PRICE_MAX_GAP_DAYS."""
+    prev_quote = db.execute(
+        select(DailyQuote)
+        .where(
+            DailyQuote.stock_id == stock_id,
+            DailyQuote.trade_date < start_date,
+        )
+        .order_by(DailyQuote.trade_date.desc())
+        .limit(1)
+    ).scalar_one_or_none()
+    if prev_quote is None:
+        return None
+    if (start_date - prev_quote.trade_date).days > BASE_PRICE_MAX_GAP_DAYS:
+        return None
+    return prev_quote
+
+
 def populate_disposition_base_prices(db: Session, refresh_recent: bool = True) -> int:
-    """Fill or refresh base_close_price on DispositionHistory using quote before start_date."""
+    """Fill or refresh base_close_price on DispositionHistory using quote within 7 days before start_date."""
     stmt = select(DispositionHistory)
     if not refresh_recent:
         stmt = stmt.where(DispositionHistory.base_close_price.is_(None))
     dispositions = list(db.execute(stmt).scalars().all())
-    cutoff_recent = datetime.now(TAIPEI_TZ).date() - timedelta(days=35)
+    cutoff_recent = datetime.now(TAIPEI_TZ).date() - timedelta(days=60)
+    fetched_stocks: set[str] = set()
     updated = 0
     for disp in dispositions:
-        if disp.base_close_price is not None and not (
-            refresh_recent and (disp.is_active or disp.start_date >= cutoff_recent)
-        ):
+        is_recent_or_active = bool(disp.is_active or disp.start_date >= cutoff_recent)
+        if disp.base_close_price is not None and not (refresh_recent and is_recent_or_active):
             continue
-        prev_quote = db.execute(
-            select(DailyQuote)
-            .where(
-                DailyQuote.stock_id == disp.stock_id,
-                DailyQuote.trade_date < disp.start_date,
-            )
-            .order_by(DailyQuote.trade_date.desc())
-            .limit(1)
-        ).scalar_one_or_none()
-        if prev_quote is not None and disp.base_close_price != prev_quote.close:
-            disp.base_close_price = prev_quote.close
+
+        prev_quote = _find_prev_trading_quote(db, disp.stock_id, disp.start_date)
+        if prev_quote is None and is_recent_or_active and disp.stock_id not in fetched_stocks:
+            fetched_stocks.add(disp.stock_id)
+            _fetch_single_stock_yfinance_quotes(db, disp.stock_id, disp.stock_name, disp.market)
+            prev_quote = _find_prev_trading_quote(db, disp.stock_id, disp.start_date)
+
+        if prev_quote is not None:
+            target_price = round(float(prev_quote.close), 2)
+            if disp.base_close_price != target_price:
+                disp.base_close_price = target_price
+                updated += 1
+        elif is_recent_or_active and disp.base_close_price is not None:
+            # Never lock in stale/out-of-range (>7 days) base prices
+            disp.base_close_price = None
             updated += 1
     if updated:
         db.commit()

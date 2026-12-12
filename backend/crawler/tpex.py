@@ -232,18 +232,22 @@ class TPExCrawler:
                 if item["end_date"] >= start_date or item["announce_date"] >= start_date:
                     merged[(item["stock_id"], item["start_date"])] = item
 
-        # 2. Fetch bulletin/disposal with up to 3 retries (1.5s interval) & merge
+        # 2. Fetch bulletin/disposal with date range & retries, then merge
         rows: list[list[Any]] = []
         for attempt in range(3):
             payload = self._get_json(
                 f"{self.BASE_URL}/www/zh-tw/bulletin/disposal",
-                {"response": "json"},
+                {
+                    "startDate": start_date.strftime("%Y/%m/%d"),
+                    "endDate": end_date.strftime("%Y/%m/%d"),
+                    "response": "json",
+                },
             )
             rows = self._extract_rows(payload)
             if rows:
                 break
             if attempt < 2:
-                pytime.sleep(1.5)
+                pytime.sleep(1.0)
         if rows:
             for item in self._parse_disposition_rows(rows, end_date, today):
                 merged[(item["stock_id"], item["start_date"])] = item

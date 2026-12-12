@@ -222,7 +222,7 @@ def get_dispositions(
                     data_date = rt_date
         rt_q = rt_raw if use_rt else None
 
-        base_price = float(d.base_close_price or (latest_q.prev_close if latest_q else None) or (latest_q.close if latest_q else 0.0))
+        base_price = float(d.base_close_price) if d.base_close_price is not None and d.base_close_price > 0 else 0.0
         current_price = float(rt_q["price"] if rt_q and rt_q.get("price") is not None else (latest_q.close if latest_q else base_price))
         daily_change_pct = float(rt_q["change_pct"] if rt_q and rt_q.get("change_pct") is not None else (latest_q.change_pct or 0.0 if latest_q else 0.0))
         volume_lots = int(rt_q["volume_lots"] if rt_q and rt_q.get("volume_lots") is not None else (latest_q.volume_lots or 0 if latest_q else 0))
@@ -355,7 +355,7 @@ def get_daily_report(
                 .order_by(desc(DailyQuote.trade_date))
                 .limit(1)
             )
-            base_p = float(d.base_close_price or (latest_q.close if latest_q else 0.0))
+            base_p = float(d.base_close_price) if d.base_close_price is not None and d.base_close_price > 0 else 0.0
             curr_p = float(latest_q.close if latest_q else base_p)
             cum_ret = round(((curr_p - base_p) / base_p) * 100.0, 2) if base_p > 0 else 0.0
             upcoming_releases_list.append(
