@@ -25,6 +25,8 @@ from backend.api.schemas import (
     DailyReportResponse,
     DispositionPerformanceResponse,
     DispositionsResponse,
+    DoubleBladeDetailResponse,
+    DoubleBladePairsResponse,
     HealthResponse,
     PredictionsResponse,
     RealtimeQuotesResponse,
@@ -36,6 +38,7 @@ from backend.engine.alerts_engine import _alert_to_dict, count_business_days, ev
 from backend.engine.indicators import update_quote_indicators
 from backend.engine.stats_engine import compute_disposition_performance
 from backend.engine.tingpai import evaluate_predictions, is_taiwan_market_open
+from backend.services.double_blade import get_double_blade_pairs, get_pair_detail
 from backend.sync_state import get_sync_state
 
 TZ_TAIPEI = timezone(timedelta(hours=8))
@@ -742,3 +745,28 @@ def admin_sync(db: Session = Depends(get_db)) -> dict[str, Any]:
         "synced_at": _taipei_now_iso(),
         "details": details,
     }
+
+
+# 12. Double Blade (雙刀戰法)
+@router.get("/double-blade/pairs", response_model=DoubleBladePairsResponse)
+def double_blade_pairs(
+    strict_only: bool = Query(False),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    return get_double_blade_pairs(db, strict_only=strict_only)
+
+
+@router.get("/double-blade/detail/{long_id}/{short_id}", response_model=DoubleBladeDetailResponse)
+def double_blade_detail(
+    long_id: str,
+    short_id: str,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    long_clean = long_id.strip()
+    short_clean = short_id.strip()
+    if not long_clean or not short_clean:
+        raise HTTPException(status_code=400, detail="多方與空方股票代號皆不可為空")
+    try:
+        return get_pair_detail(db, long_id=long_clean, short_id=short_clean)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc

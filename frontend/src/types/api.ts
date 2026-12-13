@@ -298,3 +298,82 @@ export interface AuthUser {
   name: string;
   picture: string;
 }
+
+export interface DoubleBladeStockInfo {
+  stock_id: string;
+  stock_name: string;
+  market: "TWSE" | "TPEX" | string;
+  industry: string;
+  current_price: number;
+  change_pct: number;
+  has_futures: boolean;
+  future_name?: string | null;
+  disposition_status: string;
+  remaining_days?: number | null;
+  days_to_disposition?: number | null;
+}
+
+export interface DoubleBladePairItem {
+  long_id: string;
+  long_name: string;
+  long_market: "TWSE" | "TPEX" | string;
+  long_price: number;
+  long_change_pct: number;
+  long_has_futures: boolean;
+  long_remaining_days: number;
+  short_id: string;
+  short_name: string;
+  short_market: "TWSE" | "TPEX" | string;
+  short_price: number;
+  short_change_pct: number;
+  short_has_futures: boolean;
+  short_days_to_disposition: number;
+  industry: string;
+  similarity_pct: number;
+  avg_ratio: number;
+  current_ratio: number;
+  deviation_pct: number;
+  is_flat: boolean;
+  is_extreme_warning: boolean;
+  is_strict_match: boolean;
+}
+
+export interface DoubleBladePairsResponse {
+  strict_count: number;
+  total_count: number;
+  data_date: string;
+  pairs: DoubleBladePairItem[];
+  is_initializing?: boolean;
+  sync_message?: string;
+}
+
+export interface DoubleBladeSeriesPoint {
+  date: string;
+  ratio: number;
+  deviation_pct: number;
+  long_close: number;
+  short_close: number;
+  long_chg_pct: number;
+  short_chg_pct: number;
+}
+
+export interface DoubleBladeDispositionPeriod {
+  start_date: string;
+  end_date: string;
+}
+
+export interface DoubleBladeDetailResponse {
+  long_stock: DoubleBladeStockInfo;
+  short_stock: DoubleBladeStockInfo;
+  same_industry: boolean;
+  similarity_pct: number;
+  avg_ratio: number;
+  current_ratio: number;
+  deviation_pct: number;
+  is_flat: boolean;
+  is_extreme_warning: boolean;
+  long_disposition_periods: DoubleBladeDispositionPeriod[];
+  short_disposition_periods: DoubleBladeDispositionPeriod[];
+  series: DoubleBladeSeriesPoint[];
+  recent_table: DoubleBladeSeriesPoint[];
+}

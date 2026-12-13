@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { AlertToast } from "@/components/AlertToast";
 import { DailyReportTab } from "@/components/DailyReportTab";
 import { DispositionsTab } from "@/components/DispositionsTab";
+import { DoubleBladeTab } from "@/components/DoubleBladeTab";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { LoginGate } from "@/components/LoginGate";
 import { PredictionsTab } from "@/components/PredictionsTab";
@@ -12,6 +13,7 @@ import { TopNav, type ActiveTab } from "@/components/TopNav";
 import {
   getAlerts,
   getAuthMe,
+  getDoubleBladePairs,
   logoutAuth,
   markAlertRead,
   markAllAlertsRead,
@@ -46,6 +48,7 @@ export default function HomePage() {
   const [isMarketOpen, setIsMarketOpen] = useState<boolean>(false);
   const [lastPolled, setLastPolled] = useState<string>("");
   const [soundEnabled, setSoundEnabled] = useState<boolean>(true);
+  const [doubleBladeStrictCount, setDoubleBladeStrictCount] = useState<number>(0);
   const soundEnabledRef = useRef<boolean>(true);
 
   useEffect(() => {
@@ -131,6 +134,13 @@ export default function HomePage() {
   useEffect(() => {
     if (!authUser) return;
     loadAlerts();
+    getDoubleBladePairs(true)
+      .then((res) => {
+        setDoubleBladeStrictCount(res.data.strict_count ?? 0);
+      })
+      .catch(() => {
+        // Ignore if double-blade endpoint is warming up or unavailable
+      });
     const timer = setInterval(loadAlerts, 15000);
     return () => clearInterval(timer);
   }, [authUser, loadAlerts]);
@@ -211,6 +221,7 @@ export default function HomePage() {
         onTestVoice={playTestVoiceChime}
         user={authUser}
         onLogout={handleLogout}
+        doubleBladeStrictCount={doubleBladeStrictCount}
       />
 
       <AlertToast toasts={toasts} onDismiss={handleDismissToast} />
@@ -246,6 +257,12 @@ export default function HomePage() {
           <StatsTab
             forceMock={forceMock}
             onDataSourceChange={setDataSource}
+          />
+        )}
+        {activeTab === "double-blade" && (
+          <DoubleBladeTab
+            onDataSourceChange={setDataSource}
+            onStrictCountChange={setDoubleBladeStrictCount}
           />
         )}
       </main>

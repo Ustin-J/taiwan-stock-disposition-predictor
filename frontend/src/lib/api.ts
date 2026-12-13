@@ -7,6 +7,8 @@ import type {
   DispositionStatsResponse,
   DispositionTotalDays,
   DispositionsResponse,
+  DoubleBladeDetailResponse,
+  DoubleBladePairsResponse,
   HealthResponse,
   MarkAllAlertsReadResponse,
   MarkAlertReadResponse,
@@ -216,4 +218,25 @@ export async function logoutAuth(): Promise<void> {
 
 export function getGoogleLoginUrl(): string {
   return `${API_BASE_URL}/api/auth/login`;
+}
+
+export async function getDoubleBladePairs(
+  strictOnly?: boolean
+): Promise<ApiResult<DoubleBladePairsResponse>> {
+  const data = await fetchJsonWithTimeout<DoubleBladePairsResponse>(
+    `/api/double-blade/pairs${buildQuery({ strict_only: strictOnly })}`
+  );
+  return { data, source: "live" };
+}
+
+export async function getDoubleBladeDetail(
+  longId: string,
+  shortId: string
+): Promise<ApiResult<DoubleBladeDetailResponse>> {
+  const data = await fetchJsonWithTimeout<DoubleBladeDetailResponse>(
+    `/api/double-blade/detail/${encodeURIComponent(longId.trim())}/${encodeURIComponent(shortId.trim())}`,
+    undefined,
+    20000
+  );
+  return { data, source: "live" };
 }

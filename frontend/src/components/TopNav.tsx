@@ -13,6 +13,7 @@ import {
   Newspaper,
   BarChart3,
   Radio,
+  Swords,
   Volume2,
   VolumeX,
   X,
@@ -20,7 +21,7 @@ import {
 import type { AlertItem, AuthUser } from "@/types/api";
 import type { DataSourceMode } from "@/lib/api";
 
-export type ActiveTab = "predictions" | "dispositions" | "daily-report" | "stats";
+export type ActiveTab = "predictions" | "dispositions" | "daily-report" | "stats" | "double-blade";
 
 interface TopNavProps {
   activeTab: ActiveTab;
@@ -39,6 +40,7 @@ interface TopNavProps {
   onTestVoice?: () => void;
   user?: AuthUser | null;
   onLogout?: () => void;
+  doubleBladeStrictCount?: number;
 }
 
 const TABS: { id: ActiveTab; label: string; icon: React.ReactNode }[] = [
@@ -61,6 +63,11 @@ const TABS: { id: ActiveTab; label: string; icon: React.ReactNode }[] = [
     id: "stats",
     label: "📊 處置前後統計",
     icon: <BarChart3 className="w-4 h-4" />,
+  },
+  {
+    id: "double-blade",
+    label: "⚔️ 雙刀戰法",
+    icon: <Swords className="w-4 h-4" />,
   },
 ];
 
@@ -113,6 +120,7 @@ export function TopNav({
   onTestVoice,
   user,
   onLogout,
+  doubleBladeStrictCount = 0,
 }: TopNavProps) {
   const [notifOpen, setNotifOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
@@ -169,6 +177,11 @@ export function TopNav({
                   }`}
                 >
                   <span>{tab.label}</span>
+                  {tab.id === "double-blade" && doubleBladeStrictCount > 0 && (
+                    <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1.5 rounded-full bg-emerald-500 text-slate-950 text-[10px] font-bold font-mono tabular-nums shadow-sm shadow-emerald-500/40">
+                      {doubleBladeStrictCount}
+                    </span>
+                  )}
                 </button>
               );
             })}
@@ -392,7 +405,14 @@ export function TopNav({
                     : "text-slate-400 hover:text-slate-200 bg-[#12161F] border border-[#1F2737]"
                 }`}
               >
-                {tab.label}
+                <span className="inline-flex items-center gap-1.5">
+                  <span>{tab.label}</span>
+                  {tab.id === "double-blade" && doubleBladeStrictCount > 0 && (
+                    <span className="inline-flex items-center justify-center min-w-[16px] h-[16px] px-1 rounded-full bg-emerald-500 text-slate-950 text-[10px] font-bold font-mono tabular-nums">
+                      {doubleBladeStrictCount}
+                    </span>
+                  )}
+                </span>
               </button>
             );
           })}

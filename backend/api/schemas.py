@@ -301,3 +301,81 @@ class AdminSyncResponse(BaseModel):
     status: str
     synced_at: str
     details: dict[str, Any]
+
+
+# 8. Double Blade (雙刀戰法)
+class DoubleBladePairItem(BaseModel):
+    long_id: str
+    long_name: str
+    long_market: str
+    long_price: float
+    long_change_pct: float
+    long_has_futures: bool
+    long_remaining_days: int
+    short_id: str
+    short_name: str
+    short_market: str
+    short_price: float
+    short_change_pct: float
+    short_has_futures: bool
+    short_days_to_disposition: int
+    industry: str
+    similarity_pct: int
+    avg_ratio: float
+    current_ratio: float
+    deviation_pct: float
+    is_flat: bool
+    is_extreme_warning: bool
+    is_strict_match: bool
+
+
+class DoubleBladePairsResponse(BaseModel):
+    strict_count: int
+    total_count: int
+    data_date: str
+    pairs: list[DoubleBladePairItem]
+
+
+class DoubleBladeStockInfo(BaseModel):
+    stock_id: str
+    stock_name: str
+    market: str
+    industry: str
+    current_price: float
+    change_pct: float
+    has_futures: bool
+    future_name: Optional[str] = None
+    disposition_status: str
+    remaining_days: Optional[int] = None
+    days_to_disposition: Optional[int] = None
+
+
+class DoubleBladeSeriesPoint(BaseModel):
+    date: str
+    ratio: float
+    deviation_pct: float
+    long_close: float
+    short_close: float
+    long_chg_pct: float
+    short_chg_pct: float
+
+
+class DoubleBladeDispositionPeriod(BaseModel):
+    start_date: str
+    end_date: str
+
+
+class DoubleBladeDetailResponse(BaseModel):
+    long_stock: DoubleBladeStockInfo
+    short_stock: DoubleBladeStockInfo
+    same_industry: bool
+    similarity_pct: int
+    avg_ratio: float
+    current_ratio: float
+    deviation_pct: float
+    is_flat: bool
+    is_extreme_warning: bool
+    long_disposition_periods: list[DoubleBladeDispositionPeriod]
+    short_disposition_periods: list[DoubleBladeDispositionPeriod]
+    series: list[DoubleBladeSeriesPoint]
+    recent_table: list[DoubleBladeSeriesPoint]
