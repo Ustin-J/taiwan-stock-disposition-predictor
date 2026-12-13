@@ -35,7 +35,7 @@ export interface ApiResult<T> {
 async function fetchJsonWithTimeout<T>(
   path: string,
   options?: RequestInit,
-  timeoutMs = 10000
+  timeoutMs = 25000
 ): Promise<T> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);

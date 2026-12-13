@@ -76,18 +76,17 @@ def _run_phase1_core_sync(is_retry: bool = False) -> int:
     from backend.db.models import DispositionHistory
     from backend.engine.alerts_engine import evaluate_all_alerts
     from backend.engine.tingpai import invalidate_official_tingpai_cache
-    from backend.services.industry_service import refresh_industry_map
     from backend.sync_state import set_sync_state
 
     today_tw = datetime.now(timezone(timedelta(hours=8))).date()
     tag = "retry" if is_retry else "startup"
     phase1_t0 = pytime.monotonic()
 
-    # Launch independent metadata caches (trading flags, issued shares & industry map) in parallel
-    meta_executor = ThreadPoolExecutor(max_workers=3, thread_name_prefix="phase1-meta")
+    # Launch independent metadata caches (trading flags & issued shares) in parallel;
+    # industry map is deferred until after initial_sync completes to avoid startup CPU/network contention.
+    meta_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="phase1-meta")
     flags_future = meta_executor.submit(refresh_trading_flags)
     shares_future = meta_executor.submit(refresh_issued_shares)
-    industry_future = meta_executor.submit(refresh_industry_map)
 
     # Step 1: 45-day official attention notices + dispositions (TWSE & TPEx in parallel)
     set_sync_state(stage="正在同步近45日注意股與處置公告...")
@@ -191,10 +190,6 @@ def _run_phase1_core_sync(is_retry: bool = False) -> int:
     except Exception as exc:
         logger.warning("[Phase1:%s] Step 6 (issued shares) failed: %s", tag, exc)
         set_sync_state(last_error=f"Step6: {exc}")
-    try:
-        industry_future.result(timeout=20)
-    except Exception as exc:
-        logger.warning("[Phase1:%s] Step 6b (industry map) failed: %s", tag, exc)
     finally:
         meta_executor.shutdown(wait=False)
 
@@ -299,6 +294,22 @@ def _bootstrap_empty_db_in_background() -> None:
         logger.warning("[Phase1] active_dispositions_count == 0; scheduling retry in 15s...")
         pytime.sleep(15.0)
         _run_phase1_core_sync(is_retry=True)
+
+    # Defer industry map fetch until 15s after initial_sync completes so it never competes with startup
+    def _deferred_industry_refresh() -> None:
+        try:
+            pytime.sleep(15.0)
+            from backend.services.industry_service import refresh_industry_map
+
+            refresh_industry_map(force=False)
+        except Exception as exc:
+            logger.debug("Deferred industry map refresh skipped: %s", exc)
+
+    threading.Thread(
+        target=_deferred_industry_refresh,
+        name="deferred-industry-refresh",
+        daemon=True,
+    ).start()
 
     _run_phase2_backfill_if_needed()
 

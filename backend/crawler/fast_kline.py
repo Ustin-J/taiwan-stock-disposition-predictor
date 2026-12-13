@@ -407,6 +407,9 @@ def sync_target_stocks_klines(
     resolved_names = _resolve_stock_names(db, stock_ids, inferred_names)
     yf_ticker_map = {sid: _to_yf_ticker(sid, target_markets[sid]) for sid in stock_ids}
 
+    # Release any implicit read transaction before making external HTTP requests
+    db.rollback()
+
     all_records_by_stock: dict[str, list[dict[str, Any]]] = {sid: [] for sid in stock_ids}
     chunk_size = 80
     for i in range(0, len(stock_ids), chunk_size):

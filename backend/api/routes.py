@@ -115,6 +115,16 @@ def get_predictions(
     show_all: bool = Query(False),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
+    sync = get_sync_state()
+    if sync["is_initializing"]:
+        return {
+            "data_date": datetime.now(TZ_TAIPEI).date().isoformat(),
+            "is_market_open": is_taiwan_market_open(),
+            "total": 0,
+            "items": [],
+            "is_initializing": True,
+            "sync_message": sync["sync_message"],
+        }
     res = evaluate_predictions(
         db=db,
         market=market,
@@ -189,7 +199,8 @@ def _compute_dispositions_payload(
 
     search_lower = search.strip().lower()
     rt_map: dict[str, dict[str, Any]] = {}
-    if grouped:
+    sync_state_now = get_sync_state()
+    if grouped and not sync_state_now["is_initializing"]:
         try:
             from backend.crawler.realtime import fetch_realtime_quotes
 
@@ -409,7 +420,6 @@ def get_daily_report(
 
     # 2. Upcoming releases (remaining_days <= 2)
     today_tw = datetime.now(TZ_TAIPEI).date()
-    ensure_active_flags_for_today(db, today_tw)
     active_disps = list(
         db.scalars(
             select(DispositionHistory).where(
@@ -646,18 +656,24 @@ def get_realtime_quotes(
     return _build_realtime_payload(db, stock_ids)
 
 
+def _build_realtime_payload_sync(stock_ids_param: Optional[str]) -> dict[str, Any]:
+    from backend.db.database import SessionLocal
+
+    with SessionLocal() as thread_db:
+        return _build_realtime_payload(thread_db, stock_ids_param)
+
+
 # 9. GET /api/realtime/stream (SSE)
 @router.get("/realtime/stream")
 async def stream_realtime_quotes(
     request: Request,
     stock_ids: Optional[str] = Query(None),
-    db: Session = Depends(get_db),
 ) -> StreamingResponse:
     async def event_generator() -> AsyncGenerator[str, None]:
         while True:
             if await request.is_disconnected():
                 break
-            payload = _build_realtime_payload(db, stock_ids)
+            payload = await asyncio.to_thread(_build_realtime_payload_sync, stock_ids)
             yield f"event: quote_update\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
             if payload.get("new_alerts"):
                 yield f"event: alert\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
@@ -753,6 +769,13 @@ def double_blade_pairs(
     strict_only: bool = Query(False),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
+    if get_sync_state()["is_initializing"]:
+        return {
+            "strict_count": 0,
+            "total_count": 0,
+            "data_date": datetime.now(TZ_TAIPEI).date().isoformat(),
+            "pairs": [],
+        }
     return get_double_blade_pairs(db, strict_only=strict_only)
 
 

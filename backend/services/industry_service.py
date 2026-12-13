@@ -156,7 +156,7 @@ def refresh_industry_map(force: bool = False) -> dict[str, str]:
 
     # 1. TWSE Listed companies
     try:
-        resp = session.get(TWSE_INDUSTRY_URL, verify=False, timeout=15.0)
+        resp = session.get(TWSE_INDUSTRY_URL, verify=False, timeout=8.0)
         resp.raise_for_status()
         rows = resp.json()
         if isinstance(rows, list):
@@ -176,7 +176,7 @@ def refresh_industry_map(force: bool = False) -> dict[str, str]:
 
     # 2. TPEx OTC companies
     try:
-        resp = session.get(TPEX_INDUSTRY_URL, verify=False, timeout=15.0)
+        resp = session.get(TPEX_INDUSTRY_URL, verify=False, timeout=8.0)
         resp.raise_for_status()
         rows = resp.json()
         if isinstance(rows, list):
@@ -210,13 +210,13 @@ def refresh_industry_map(force: bool = False) -> dict[str, str]:
 
 
 def _ensure_loaded() -> None:
+    """Load industry map from memory or disk cache only (never block request threads with HTTP)."""
     today_str = _today_taipei_str()
     with _LOCK:
         if _LOADED_DATE == today_str and _INDUSTRY_MAP:
             return
-        if not _INDUSTRY_MAP and _load_from_disk() and _LOADED_DATE == today_str:
-            return
-    refresh_industry_map(force=False)
+        if not _INDUSTRY_MAP:
+            _load_from_disk()
 
 
 def get_industry(stock_id: str) -> str:
