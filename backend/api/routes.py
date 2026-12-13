@@ -152,45 +152,47 @@ def refresh_predictions_announcements(db: Session = Depends(get_db)) -> dict[str
     }
 
 
-# 2. GET /api/dispositions
-@router.get("/dispositions", response_model=DispositionsResponse)
-def get_dispositions(
-    market: str = Query("ALL"),
-    interval: str = Query("ALL"),
-    offense_type: str = Query("ALL"),
-    total_days: str = Query("ALL"),
-    sort_by: str = Query("cumulative_return_asc"),
-    search: str = Query(""),
-    db: Session = Depends(get_db),
+def _compute_dispositions_payload(
+    db: Session,
+    *,
+    market: str = "ALL",
+    interval: str = "ALL",
+    offense_type: str = "ALL",
+    total_days: str = "ALL",
+    sort_by: str = "cumulative_return_asc",
+    search: str = "",
+    as_of_date: Optional[date] = None,
 ) -> dict[str, Any]:
-    today_tw = datetime.now(TZ_TAIPEI).date()
+    today_tw = as_of_date or datetime.now(TZ_TAIPEI).date()
     ensure_active_flags_for_today(db, today_tw)
     latest_quote_date = db.scalar(select(DailyQuote.trade_date).order_by(desc(DailyQuote.trade_date)).limit(1))
     data_date = latest_quote_date or today_tw
 
-    stmt = select(DispositionHistory).where(
-        DispositionHistory.start_date <= today_tw,
-        DispositionHistory.end_date >= today_tw,
+    stmt = (
+        select(DispositionHistory)
+        .where(
+            DispositionHistory.start_date <= today_tw,
+            DispositionHistory.end_date >= today_tw,
+        )
+        .order_by(DispositionHistory.start_date.asc())
     )
     if market != "ALL":
         stmt = stmt.where(DispositionHistory.market == market)
-    if interval != "ALL" and interval.isdigit():
-        stmt = stmt.where(DispositionHistory.matching_interval_min == int(interval))
-    if offense_type != "ALL":
-        stmt = stmt.where(DispositionHistory.offense_type == offense_type)
-    if total_days != "ALL" and total_days.isdigit():
-        stmt = stmt.where(DispositionHistory.total_days == int(total_days))
 
     disps = list(db.scalars(stmt).all())
+    grouped: dict[str, list[DispositionHistory]] = {}
+    for d in disps:
+        grouped.setdefault(d.stock_id, []).append(d)
+
     search_lower = search.strip().lower()
     rt_map: dict[str, dict[str, Any]] = {}
-    if disps:
+    if grouped:
         try:
             from backend.crawler.realtime import fetch_realtime_quotes
 
             rt_quotes = fetch_realtime_quotes(
-                [d.stock_id for d in disps],
-                {d.stock_id: d.market for d in disps},
+                list(grouped.keys()),
+                {sid: grp[-1].market for sid, grp in grouped.items()},
             )
             rt_map = {q["stock_id"]: q for q in rt_quotes}
         except Exception:
@@ -198,17 +200,47 @@ def get_dispositions(
 
     items: list[dict[str, Any]] = []
 
-    for d in disps:
-        if search_lower and search_lower not in d.stock_id.lower() and search_lower not in d.stock_name.lower():
+    for stock_id, group in grouped.items():
+        group.sort(key=lambda x: x.start_date)
+        earliest = group[0]
+        latest = group[-1]
+
+        if search_lower and search_lower not in stock_id.lower() and search_lower not in latest.stock_name.lower():
+            continue
+
+        is_extended = len(group) >= 2
+        merged_start = min(x.start_date for x in group)
+        merged_end = max(x.end_date for x in group)
+        if is_extended:
+            extended_detail: Optional[str] = (
+                f"原 {earliest.start_date.strftime('%m/%d')}~{earliest.end_date.strftime('%m/%d')} "
+                f"延長至 {merged_end.strftime('%m/%d')}"
+            )
+            merged_total_days = sum(
+                1
+                for i in range((merged_end - merged_start).days + 1)
+                if (merged_start + timedelta(days=i)).weekday() < 5
+            )
+            eff_offense = "累犯"
+        else:
+            extended_detail = None
+            merged_total_days = latest.total_days
+            eff_offense = latest.offense_type
+
+        if interval != "ALL" and interval.isdigit() and latest.matching_interval_min != int(interval):
+            continue
+        if offense_type != "ALL" and eff_offense != offense_type:
+            continue
+        if total_days != "ALL" and total_days.isdigit() and merged_total_days != int(total_days):
             continue
 
         latest_q = db.scalar(
             select(DailyQuote)
-            .where(DailyQuote.stock_id == d.stock_id)
+            .where(DailyQuote.stock_id == stock_id)
             .order_by(desc(DailyQuote.trade_date))
             .limit(1)
         )
-        rt_raw = rt_map.get(d.stock_id)
+        rt_raw = rt_map.get(stock_id)
         use_rt = False
         if rt_raw and rt_raw.get("price") is not None:
             rt_date_str = rt_raw.get("quote_date")
@@ -222,35 +254,49 @@ def get_dispositions(
                     data_date = rt_date
         rt_q = rt_raw if use_rt else None
 
-        base_price = float(d.base_close_price) if d.base_close_price is not None and d.base_close_price > 0 else 0.0
+        base_price = (
+            float(latest.base_close_price)
+            if latest.base_close_price is not None and latest.base_close_price > 0
+            else 0.0
+        )
+        if base_price <= 0:
+            prev_q = db.scalar(
+                select(DailyQuote)
+                .where(DailyQuote.stock_id == stock_id, DailyQuote.trade_date < latest.start_date)
+                .order_by(desc(DailyQuote.trade_date))
+                .limit(1)
+            )
+            if prev_q and prev_q.close > 0:
+                base_price = float(prev_q.close)
+
         current_price = float(rt_q["price"] if rt_q and rt_q.get("price") is not None else (latest_q.close if latest_q else base_price))
         daily_change_pct = float(rt_q["change_pct"] if rt_q and rt_q.get("change_pct") is not None else (latest_q.change_pct or 0.0 if latest_q else 0.0))
         volume_lots = int(rt_q["volume_lots"] if rt_q and rt_q.get("volume_lots") is not None else (latest_q.volume_lots or 0 if latest_q else 0))
         cum_ret = round(((current_price - base_price) / base_price) * 100.0, 2) if base_price > 0 else 0.0
-        today_tw = datetime.now(TZ_TAIPEI).date()
-        if today_tw >= d.end_date:
-            elapsed_days = d.total_days
-        elif today_tw < d.start_date:
+
+        if today_tw >= merged_end:
+            elapsed_days = merged_total_days
+        elif today_tw < merged_start:
             elapsed_days = 1
         else:
             inclusive_days = sum(
                 1
-                for i in range((today_tw - d.start_date).days + 1)
-                if (d.start_date + timedelta(days=i)).weekday() < 5
+                for i in range((today_tw - merged_start).days + 1)
+                if (merged_start + timedelta(days=i)).weekday() < 5
             )
-            elapsed_days = max(1, min(d.total_days, inclusive_days))
-        remaining_days = max(1, d.total_days - elapsed_days + 1)
+            elapsed_days = max(1, min(merged_total_days, inclusive_days))
+        remaining_days = max(1, merged_total_days - elapsed_days + 1)
 
         items.append(
             {
-                "stock_id": d.stock_id,
-                "stock_name": d.stock_name,
-                "market": d.market,
-                "matching_interval_min": d.matching_interval_min,
-                "offense_type": d.offense_type,
-                "start_date": d.start_date.isoformat(),
-                "end_date": d.end_date.isoformat(),
-                "total_days": d.total_days,
+                "stock_id": stock_id,
+                "stock_name": latest.stock_name,
+                "market": latest.market,
+                "matching_interval_min": latest.matching_interval_min,
+                "offense_type": eff_offense,
+                "start_date": merged_start.isoformat(),
+                "end_date": merged_end.isoformat(),
+                "total_days": merged_total_days,
                 "remaining_days": remaining_days,
                 "elapsed_days": elapsed_days,
                 "current_price": round(current_price, 2),
@@ -262,11 +308,13 @@ def get_dispositions(
                 "bb_position": float(latest_q.bb_position) if latest_q and latest_q.bb_position is not None else None,
                 "volume_lots": volume_lots,
                 "turnover_rate": (
-                    compute_turnover_rate(volume_lots, d.stock_id, d.market)
+                    compute_turnover_rate(volume_lots, stock_id, latest.market)
                     or (float(latest_q.turnover_rate or 0.0) if latest_q else 0.0)
                 ),
-                "reason": d.reason,
-                "trading_flags": get_trading_flags(d.stock_id),
+                "reason": latest.reason,
+                "is_extended": is_extended,
+                "extended_detail": extended_detail,
+                "trading_flags": get_trading_flags(stock_id),
                 "updated_at": _taipei_now_iso(),
             }
         )
@@ -290,6 +338,28 @@ def get_dispositions(
         "is_initializing": sync["is_initializing"],
         "sync_message": sync["sync_message"],
     }
+
+
+# 2. GET /api/dispositions
+@router.get("/dispositions", response_model=DispositionsResponse)
+def get_dispositions(
+    market: str = Query("ALL"),
+    interval: str = Query("ALL"),
+    offense_type: str = Query("ALL"),
+    total_days: str = Query("ALL"),
+    sort_by: str = Query("cumulative_return_asc"),
+    search: str = Query(""),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    return _compute_dispositions_payload(
+        db=db,
+        market=market,
+        interval=interval,
+        offense_type=offense_type,
+        total_days=total_days,
+        sort_by=sort_by,
+        search=search,
+    )
 
 
 # 3. GET /api/daily-report

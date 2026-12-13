@@ -91,6 +91,8 @@ class DispositionItem(BaseModel):
     volume_lots: int
     turnover_rate: float
     reason: str
+    is_extended: bool = False
+    extended_detail: Optional[str] = None
     trading_flags: Optional[TradingFlags] = None
     updated_at: str
 

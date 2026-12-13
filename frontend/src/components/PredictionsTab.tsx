@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import {
   AlertTriangle,
   HelpCircle,
+  Info,
   Pause,
   Play,
   RefreshCw,
@@ -340,6 +341,42 @@ export function PredictionsTab({
             報價更新：{lastPolled}
           </div>
         )}
+      </div>
+
+      {/* 看盤判讀口訣提醒條 */}
+      <div className="rounded-xl bg-slate-900/70 border border-amber-500/30 px-3.5 py-2.5 text-xs flex flex-col lg:flex-row lg:items-center gap-2 lg:gap-4">
+        <div className="flex items-start sm:items-center gap-2 flex-wrap">
+          <Info className="w-4 h-4 text-amber-400 shrink-0 mt-0.5 sm:mt-0" />
+          <span className="text-slate-300">只看到</span>
+          <span className="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30 font-medium whitespace-nowrap">
+            連3天第一款
+          </span>
+          <span className="text-slate-300">：</span>
+          <strong className="text-amber-300 font-semibold">
+            只看「預測觸發價」，不管量
+          </strong>
+        </div>
+
+        <div className="hidden lg:block w-px h-4 bg-slate-700/80 shrink-0" />
+
+        <div className="flex items-start sm:items-center gap-1.5 flex-wrap pl-6 lg:pl-0">
+          <span className="text-slate-300">看到</span>
+          <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 font-medium whitespace-nowrap">
+            連5天注意
+          </span>
+          <span className="text-slate-500">、</span>
+          <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 font-medium whitespace-nowrap">
+            10日內6次
+          </span>
+          <span className="text-slate-500">、</span>
+          <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 font-medium whitespace-nowrap">
+            30日內12次
+          </span>
+          <span className="text-slate-300">：</span>
+          <strong className="text-rose-300 font-semibold">
+            價跟量都要看
+          </strong>
+        </div>
       </div>
 
       {/* Main Table */}

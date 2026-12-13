@@ -288,7 +288,7 @@ export function DispositionsTab({
 
                       {/* Interval / Offense */}
                       <td className="py-3 px-3">
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex items-center gap-1.5 flex-wrap">
                           <span
                             className={`px-1.5 py-0.5 rounded font-mono text-[11px] font-semibold border ${
                               item.matching_interval_min === 20
@@ -301,6 +301,14 @@ export function DispositionsTab({
                           <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700 text-[11px]">
                             {item.offense_type}
                           </span>
+                          {item.is_extended && (
+                            <span
+                              className="px-1.5 py-0.5 rounded bg-orange-500/20 text-orange-300 border border-orange-500/40 text-[11px] font-semibold whitespace-nowrap"
+                              title={item.extended_detail || "處置期間再次處置（關中關）"}
+                            >
+                              延長處置（關中關）
+                            </span>
+                          )}
                         </div>
                       </td>
 

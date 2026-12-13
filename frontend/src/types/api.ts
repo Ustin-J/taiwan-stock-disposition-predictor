@@ -104,6 +104,8 @@ export interface DispositionItem {
   volume_lots: number;
   turnover_rate: number;
   reason: string;
+  is_extended?: boolean;
+  extended_detail?: string | null;
   trading_flags?: TradingFlags | null;
   updated_at: string;
 }
