@@ -88,6 +88,9 @@ class DispositionItem(BaseModel):
     is_prodigal_zone: bool
     ma20_slope: Optional[float] = None
     bb_position: Optional[float] = None
+    ma20: Optional[float] = None
+    dist_to_ma20_pct: Optional[float] = None
+    is_ma20_pullback: bool = False
     volume_lots: int
     turnover_rate: float
     reason: str

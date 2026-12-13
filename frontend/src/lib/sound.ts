@@ -7,6 +7,7 @@ const SEEN_RETENTION_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 const INTRADAY_VOICE_ALERT_TYPES = new Set<string>([
   "SUNSET_DROP",
   "PRODIGAL_RETURN",
+  "MA20_PULLBACK",
   "COMEBACK",
   "TINGPAI_REACHED",
   "BUY_SIGNAL",
@@ -216,6 +217,8 @@ export function buildAlertSpeechText(alert: AlertItem): string {
       return `${alert.stock_name}，${zhCode}，日落西山`;
     case "PRODIGAL_RETURN":
       return `${alert.stock_name}，${zhCode}，浪子回頭`;
+    case "MA20_PULLBACK":
+      return `${alert.stock_name}，${zhCode}，柳暗花明`;
     case "COMEBACK":
       return `${alert.stock_name}，${zhCode}，東山再起`;
     case "TINGPAI_REACHED":

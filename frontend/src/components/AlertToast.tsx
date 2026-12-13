@@ -16,17 +16,24 @@ export function AlertToast({ toasts, onDismiss }: AlertToastProps) {
     <div className="fixed top-16 right-4 z-50 flex flex-col gap-2 w-80 sm:w-96 pointer-events-none">
       {toasts.map((toast) => {
         const isSunset = toast.alert_type === "SUNSET_DROP";
+        const isMa20Pullback = toast.alert_type === "MA20_PULLBACK";
         return (
           <div
             key={toast.id}
             className={`pointer-events-auto rounded-xl bg-[#161C28] border shadow-2xl shadow-black/80 p-3.5 flex items-start gap-3 animate-in fade-in slide-in-from-right-4 ${
-              isSunset ? "border-fuchsia-400/50" : "border-amber-500/50"
+              isSunset
+                ? "border-fuchsia-400/50"
+                : isMa20Pullback
+                ? "border-cyan-400/50"
+                : "border-amber-500/50"
             }`}
           >
             <div
               className={`p-1.5 rounded-lg shrink-0 mt-0.5 ${
                 isSunset
                   ? "bg-fuchsia-500/15 text-fuchsia-300"
+                  : isMa20Pullback
+                  ? "bg-cyan-500/15 text-cyan-300"
                   : "bg-amber-500/15 text-amber-400"
               }`}
             >
@@ -35,7 +42,11 @@ export function AlertToast({ toasts, onDismiss }: AlertToastProps) {
             <div className="flex-1 min-w-0">
               <div
                 className={`text-xs font-bold truncate ${
-                  isSunset ? "text-fuchsia-300" : "text-amber-400"
+                  isSunset
+                    ? "text-fuchsia-300"
+                    : isMa20Pullback
+                    ? "text-cyan-300"
+                    : "text-amber-400"
                 }`}
               >
                 {toast.title}

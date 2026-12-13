@@ -17,6 +17,7 @@ export type StatusLight = "RED" | "YELLOW" | "GREEN";
 export type AlertType =
   | "SUNSET_DROP"
   | "PRODIGAL_RETURN"
+  | "MA20_PULLBACK"
   | "COMEBACK"
   | "TINGPAI_REACHED"
   | "UPCOMING_RELEASE"
@@ -101,6 +102,9 @@ export interface DispositionItem {
   is_prodigal_zone: boolean;
   ma20_slope: number;
   bb_position: number;
+  ma20?: number | null;
+  dist_to_ma20_pct?: number | null;
+  is_ma20_pullback?: boolean;
   volume_lots: number;
   turnover_rate: number;
   reason: string;

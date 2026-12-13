@@ -35,6 +35,7 @@ export function DispositionsTab({
   const [offenseType, setOffenseType] = useState<OffenseTypeFilter>("ALL");
   const [sortBy, setSortBy] = useState<DispositionSortBy>("cumulative_return_asc");
   const [search, setSearch] = useState("");
+  const [onlyMa20Pullback, setOnlyMa20Pullback] = useState(false);
   const [items, setItems] = useState<DispositionItem[]>([]);
   const [dataDate, setDataDate] = useState<string>("");
   const [loading, setLoading] = useState(true);
@@ -84,6 +85,12 @@ export function DispositionsTab({
   const sunsetCount = items.filter(
     (i) => i.cumulative_return_pct <= -20.0
   ).length;
+  const ma20PullbackCount = items.filter(
+    (i) => Boolean(i.is_ma20_pullback)
+  ).length;
+  const displayedItems = onlyMa20Pullback
+    ? items.filter((i) => Boolean(i.is_ma20_pullback))
+    : items;
 
   return (
     <div className="space-y-4">
@@ -219,6 +226,21 @@ export function DispositionsTab({
               <strong className="font-mono">{sunsetCount}</strong> 檔
             </span>
           </div>
+          <button
+            type="button"
+            onClick={() => setOnlyMa20Pullback((prev) => !prev)}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border text-xs font-medium transition-colors cursor-pointer ${
+              onlyMa20Pullback
+                ? "bg-cyan-500/25 text-cyan-200 border-cyan-400/60"
+                : "bg-cyan-500/10 text-cyan-300 border-cyan-500/30 hover:bg-cyan-500/20"
+            }`}
+            title="點擊僅顯示拉回 20MA 月線附近（±2% 支撐區）的處置股"
+          >
+            <span>
+              柳暗花明 (<strong className="font-mono">{ma20PullbackCount}</strong>)
+            </span>
+            {onlyMa20Pullback && <span className="text-[10px] opacity-80">已篩選</span>}
+          </button>
         </div>
       </div>
 
@@ -245,17 +267,20 @@ export function DispositionsTab({
                     <InitializingCard message={syncMessage} />
                   </td>
                 </tr>
-              ) : items.length === 0 ? (
+              ) : displayedItems.length === 0 ? (
                 <tr>
                   <td colSpan={8} className="py-12 text-center text-slate-500">
-                    查無符合條件的處置股
+                    {onlyMa20Pullback
+                      ? "目前無符合「柳暗花明（20MA）」條件的處置股"
+                      : "查無符合條件的處置股"}
                   </td>
                 </tr>
               ) : (
-                items.map((item) => {
+                displayedItems.map((item) => {
                   const isSunset = item.cumulative_return_pct <= -20.0;
                   const isProdigal =
                     item.is_prodigal_zone || item.cumulative_return_pct <= -10.0;
+                  const isMa20Pullback = Boolean(item.is_ma20_pullback);
                   return (
                     <tr
                       key={item.stock_id}
@@ -378,26 +403,45 @@ export function DispositionsTab({
                         >
                           {formatSignedPct(item.cumulative_return_pct)}
                         </div>
-                        {isSunset ? (
-                          <span className="inline-block mt-1 px-1.5 py-0.5 rounded text-fuchsia-300 bg-fuchsia-500/15 border border-fuchsia-400/40 text-[10px] font-sans font-semibold">
-                            日落西山
-                          </span>
-                        ) : (
-                          isProdigal && (
-                            <span className="inline-block mt-1 px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 text-[10px] font-sans font-semibold">
-                              🔥 浪子回頭觀察區
+                        <div className="flex flex-wrap justify-end gap-1 mt-1">
+                          {isSunset ? (
+                            <span className="inline-block px-1.5 py-0.5 rounded text-fuchsia-300 bg-fuchsia-500/15 border border-fuchsia-400/40 text-[10px] font-sans font-semibold">
+                              日落西山
                             </span>
-                          )
-                        )}
+                          ) : (
+                            isProdigal && (
+                              <span className="inline-block px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 text-[10px] font-sans font-semibold">
+                                🔥 浪子回頭觀察區
+                              </span>
+                            )
+                          )}
+                          {isMa20Pullback && (
+                            <span className="inline-block px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-300 border border-cyan-400/50 text-[10px] font-sans font-semibold">
+                              柳暗花明 (20MA)
+                            </span>
+                          )}
+                        </div>
                       </td>
 
                       {/* MA20 slope & BB */}
-                      <td className="py-3 px-4 text-right font-mono tabular-nums">
+                      <td
+                        className="py-3 px-4 text-right font-mono tabular-nums"
+                        title={
+                          item.ma20 != null
+                            ? `20MA: ${formatPrice(item.ma20)} / 距月線 ${formatSignedPct(item.dist_to_ma20_pct, 2)}`
+                            : "尚無足夠 20 日收盤資料"
+                        }
+                      >
                         <div className={getTwColorClass(item.ma20_slope)}>
                           月斜 {formatSignedPct(item.ma20_slope, 2)}
                         </div>
                         <div className="text-[11px] text-slate-400">
                           位階 {formatFixed(item.bb_position, 1)}
+                        </div>
+                        <div className="text-[11px] text-cyan-300/90 mt-0.5">
+                          {item.ma20 != null
+                            ? `20MA ${formatPrice(item.ma20)} (${formatSignedPct(item.dist_to_ma20_pct, 2)})`
+                            : "20MA —"}
                         </div>
                       </td>
                     </tr>

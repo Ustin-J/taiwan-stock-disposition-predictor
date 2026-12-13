@@ -81,6 +81,8 @@ function getAlertBadgeStyle(alertType: string) {
       return "text-fuchsia-300 bg-fuchsia-500/15 border-fuchsia-400/40";
     case "PRODIGAL_RETURN":
       return "bg-emerald-500/15 text-emerald-400 border-emerald-500/30";
+    case "MA20_PULLBACK":
+      return "bg-cyan-500/15 text-cyan-300 border-cyan-400/40";
     case "COMEBACK":
       return "bg-red-500/15 text-red-400 border-red-500/30";
     case "TINGPAI_REACHED":

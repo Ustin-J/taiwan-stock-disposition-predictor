@@ -34,7 +34,12 @@ from backend.api.schemas import (
 from backend.db.crud import ensure_active_flags_for_today
 from backend.db.database import get_db
 from backend.db.models import Alert, AttentionHistory, DailyQuote, DispositionHistory
-from backend.engine.alerts_engine import _alert_to_dict, count_business_days, evaluate_all_alerts
+from backend.engine.alerts_engine import (
+    _alert_to_dict,
+    compute_ma20_pullback,
+    count_business_days,
+    evaluate_all_alerts,
+)
 from backend.engine.indicators import update_quote_indicators
 from backend.engine.stats_engine import compute_disposition_performance
 from backend.engine.tingpai import evaluate_predictions, is_taiwan_market_open
@@ -213,6 +218,21 @@ def _compute_dispositions_payload(
             rt_map = {}
 
     items: list[dict[str, Any]] = []
+    quotes_by_stock: dict[str, list[DailyQuote]] = {}
+    if grouped:
+        cutoff_45d = today_tw - timedelta(days=45)
+        all_disp_quotes = list(
+            db.scalars(
+                select(DailyQuote)
+                .where(
+                    DailyQuote.stock_id.in_(list(grouped.keys())),
+                    DailyQuote.trade_date >= cutoff_45d,
+                )
+                .order_by(DailyQuote.stock_id.asc(), DailyQuote.trade_date.asc())
+            ).all()
+        )
+        for q in all_disp_quotes:
+            quotes_by_stock.setdefault(q.stock_id, []).append(q)
 
     for stock_id, group in grouped.items():
         group.sort(key=lambda x: x.start_date)
@@ -301,6 +321,25 @@ def _compute_dispositions_payload(
             elapsed_days = max(1, min(merged_total_days, inclusive_days))
         remaining_days = max(1, merged_total_days - elapsed_days + 1)
 
+        stock_quotes = quotes_by_stock.get(stock_id, [])
+        rt_low = rt_q.get("low") if rt_q else None
+        eff_low = (
+            float(rt_low)
+            if rt_low is not None and float(rt_low) > 0
+            else (
+                float(latest_q.low)
+                if latest_q and latest_q.trade_date == data_date and latest_q.low and float(latest_q.low) > 0
+                else None
+            )
+        )
+        eff_q_date = data_date if rt_q else (latest_q.trade_date if latest_q else None)
+        ma20_val, dist_ma20_pct, is_ma20_pullback = compute_ma20_pullback(
+            stock_quotes,
+            current_price,
+            effective_quote_date=eff_q_date,
+            intraday_low=eff_low,
+        )
+
         items.append(
             {
                 "stock_id": stock_id,
@@ -320,6 +359,9 @@ def _compute_dispositions_payload(
                 "is_prodigal_zone": cum_ret <= -10.0,
                 "ma20_slope": float(latest_q.ma20_slope) if latest_q and latest_q.ma20_slope is not None else None,
                 "bb_position": float(latest_q.bb_position) if latest_q and latest_q.bb_position is not None else None,
+                "ma20": ma20_val,
+                "dist_to_ma20_pct": dist_ma20_pct,
+                "is_ma20_pullback": is_ma20_pullback,
                 "volume_lots": volume_lots,
                 "turnover_rate": (
                     compute_turnover_rate(volume_lots, stock_id, latest.market)

@@ -17,6 +17,7 @@ TZ_TAIPEI = timezone(timedelta(hours=8))
 INTRADAY_VOICE_ALERT_TYPES = {
     "SUNSET_DROP",
     "PRODIGAL_RETURN",
+    "MA20_PULLBACK",
     "COMEBACK",
     "TINGPAI_REACHED",
     "BUY_SIGNAL",
@@ -49,6 +50,43 @@ def _taipei_now() -> datetime:
     return datetime.now(TZ_TAIPEI)
 
 
+def compute_ma20_pullback(
+    quotes: list[DailyQuote],
+    current_price: float,
+    effective_quote_date: Optional[date] = None,
+    intraday_low: Optional[float] = None,
+) -> tuple[Optional[float], Optional[float], bool]:
+    """Compute 20MA, distance to 20MA (%), and 柳暗花明 pullback flag."""
+    closes_by_date: dict[date, float] = {}
+    for q in quotes:
+        if q.close is not None and float(q.close) > 0:
+            closes_by_date[q.trade_date] = float(q.close)
+
+    if current_price > 0:
+        eff_date = effective_quote_date or (max(closes_by_date.keys()) if closes_by_date else None)
+        if eff_date is not None:
+            closes_by_date[eff_date] = float(current_price)
+
+    sorted_dates = sorted(closes_by_date.keys())
+    if len(sorted_dates) < 20 or current_price <= 0:
+        return None, None, False
+
+    last_20_closes = [closes_by_date[d] for d in sorted_dates[-20:]]
+    ma20 = round(sum(last_20_closes) / 20.0, 2)
+    if ma20 <= 0:
+        return None, None, False
+
+    dist_pct = round(((float(current_price) - ma20) / ma20) * 100.0, 2)
+    in_band = -2.0 <= dist_pct <= 2.0
+    touched_from_above = bool(
+        intraday_low is not None
+        and intraday_low > 0
+        and intraday_low <= ma20
+        and dist_pct >= -2.0
+    )
+    return ma20, dist_pct, bool(in_band or touched_from_above)
+
+
 def count_business_days(start_date: date, end_date: date) -> int:
     """Count weekdays in [start_date + 1, end_date]."""
     if end_date <= start_date:
@@ -71,6 +109,7 @@ def _build_event_key(alert: Alert) -> str:
         "OFFICIAL_ATTENTION": "official_att",
         "SUNSET_DROP": "SUNSET_DROP",
         "PRODIGAL_RETURN": "prodigal",
+        "MA20_PULLBACK": "ma20_pullback",
         "COMEBACK": "comeback",
         "TINGPAI_REACHED": "tingpai",
     }
@@ -93,6 +132,8 @@ def _build_speech_text(alert: Alert) -> str:
         return f"{alert.stock_name}，{zh_code}，日落西山"
     if alert.alert_type == "PRODIGAL_RETURN":
         return f"{alert.stock_name}，{zh_code}，浪子回頭"
+    if alert.alert_type == "MA20_PULLBACK":
+        return f"{alert.stock_name}，{zh_code}，柳暗花明"
     if alert.alert_type == "COMEBACK":
         return f"{alert.stock_name}，{zh_code}，東山再起"
     if alert.alert_type == "TINGPAI_REACHED":
@@ -369,6 +410,57 @@ def evaluate_all_alerts(
                         "voice_enabled": True,
                         "speech_text": f"{disp.stock_name}，{zh_code}，浪子回頭",
                         "cumulative_return_pct": cum_return_pct,
+                    },
+                )
+                if alert:
+                    created_alerts.append(alert)
+
+            # B1b: MA20_PULLBACK (柳暗花明 - 拉回 20MA 月線支撐區)
+            rt_low = rt.get("low")
+            rt_date_str = rt.get("quote_date")
+            eff_q_date = latest_q.trade_date if latest_q else today_tw
+            if rt_date_str:
+                try:
+                    eff_q_date = date.fromisoformat(str(rt_date_str))
+                except ValueError:
+                    pass
+            elif rt.get("price") is not None:
+                eff_q_date = today_tw
+            eff_low = float(rt_low) if rt_low is not None and float(rt_low) > 0 else (
+                float(latest_q.low)
+                if latest_q and latest_q.trade_date == eff_q_date and latest_q.low and float(latest_q.low) > 0
+                else None
+            )
+            ma20_val, dist_ma20_pct, is_ma20_pullback = compute_ma20_pullback(
+                quotes,
+                current_price,
+                effective_quote_date=eff_q_date,
+                intraday_low=eff_low,
+            )
+            if is_ma20_pullback and ma20_val is not None and dist_ma20_pct is not None:
+                alert = _create_alert_if_new(
+                    db,
+                    stock_id=disp.stock_id,
+                    stock_name=disp.stock_name,
+                    market=disp.market,
+                    alert_type="MA20_PULLBACK",
+                    severity="WARNING",
+                    title=f"【柳暗花明】{disp.stock_id} {disp.stock_name}",
+                    message=(
+                        f"【柳暗花明】{disp.stock_id} {disp.stock_name} 拉回 20MA 附近"
+                        f"（現價 {current_price:.2f} / 20MA {ma20_val:.2f}，距月線 {dist_ma20_pct:+.2f}%）"
+                    ),
+                    trigger_value=dist_ma20_pct,
+                    threshold_value=0.0,
+                    trigger_date=today_tw,
+                    metadata_json={
+                        "event_key": f"ma20_pullback_{disp.stock_id}_{today_tw.isoformat()}",
+                        "event_date": today_tw.isoformat(),
+                        "silent": False,
+                        "voice_enabled": True,
+                        "speech_text": f"{disp.stock_name}，{zh_code}，柳暗花明",
+                        "ma20": ma20_val,
+                        "dist_to_ma20_pct": dist_ma20_pct,
                     },
                 )
                 if alert:
