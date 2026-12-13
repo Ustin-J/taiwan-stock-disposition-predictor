@@ -358,6 +358,8 @@ class DoubleBladeSeriesPoint(BaseModel):
     short_close: float
     long_chg_pct: float
     short_chg_pct: float
+    long_in_disposition: bool = False
+    short_in_disposition: bool = False
 
 
 class DoubleBladeDispositionPeriod(BaseModel):

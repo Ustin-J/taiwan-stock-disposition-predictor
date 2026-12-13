@@ -11,10 +11,10 @@ import {
   TrendingUp,
 } from "lucide-react";
 import {
+  Bar,
   CartesianGrid,
   ComposedChart,
   Line,
-  ReferenceArea,
   ReferenceLine,
   ResponsiveContainer,
   Tooltip,
@@ -33,7 +33,6 @@ import {
 } from "@/lib/format";
 import type {
   DoubleBladeDetailResponse,
-  DoubleBladeDispositionPeriod,
   DoubleBladePairItem,
   DoubleBladeSeriesPoint,
   DoubleBladeStockInfo,
@@ -49,27 +48,6 @@ const CONTRACT_SHARES = 2000; // 1 口股期 = 2,000 股（2 張）
 function formatTwd(val: number): string {
   if (!Number.isFinite(val)) return "-";
   return Math.round(val).toLocaleString("en-US");
-}
-
-function snapPeriodToSeries(
-  period: DoubleBladeDispositionPeriod,
-  dates: string[]
-): { x1: string; x2: string } | null {
-  if (dates.length === 0) return null;
-  let startIdx = -1;
-  let endIdx = -1;
-  for (let i = 0; i < dates.length; i++) {
-    if (dates[i] >= period.start_date && startIdx === -1) {
-      startIdx = i;
-    }
-    if (dates[i] <= period.end_date) {
-      endIdx = i;
-    }
-  }
-  if (startIdx === -1 || endIdx === -1 || startIdx > endIdx) {
-    return null;
-  }
-  return { x1: dates[startIdx], x2: dates[endIdx] };
 }
 
 function FuturesBadge({
@@ -157,6 +135,20 @@ function RatioChartTooltip({ active, payload }: CustomTooltipProps) {
           {formatSignedPct(pt.deviation_pct, 2)}
         </span>
       </div>
+      {(pt.long_in_disposition || pt.short_in_disposition) && (
+        <div className="mt-1.5 pt-1.5 border-t border-[#1F2737] flex flex-wrap gap-1.5">
+          {pt.long_in_disposition && (
+            <span className="px-1.5 py-0.5 rounded bg-red-500/20 text-red-300 border border-red-500/40 text-[10px] font-semibold">
+              多方處置中
+            </span>
+          )}
+          {pt.short_in_disposition && (
+            <span className="px-1.5 py-0.5 rounded bg-purple-500/20 text-purple-300 border border-purple-500/40 text-[10px] font-semibold">
+              空方處置中
+            </span>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -271,38 +263,24 @@ export function DoubleBladeTab({
     }
     const sortedSeries = [...detail.series]
       .sort((a, b) => a.date.localeCompare(b.date))
-      .slice(-60);
-    const dates = sortedSeries.map((s) => s.date);
+      .slice(-60)
+      .map((pt) => ({
+        ...pt,
+        long_band: pt.long_in_disposition ? [5.2, 9.5] : null,
+        short_band: pt.short_in_disposition ? [0.5, 4.8] : null,
+      }));
     const ratios = sortedSeries.map((s) => s.ratio);
     const minVal = Math.min(...ratios, detail.avg_ratio);
     const maxVal = Math.max(...ratios, detail.avg_ratio);
-    const span = Math.max(maxVal - minVal, 0.01);
+    const span = Math.max(maxVal - minVal, 0.005);
 
-    // Reserve bottom 14% of y-axis for disposition period indicator strips
-    const bandHeight = span * 0.06;
+    // 底部保留 16% 空間給多方／空方處置期獨立色帶，避免與折線重疊
     const yBottom = minVal - span * 0.18;
-    const yShortTop = yBottom + bandHeight;
-    const yLongBottom = yShortTop + span * 0.02;
-    const yLongTop = yLongBottom + bandHeight;
     const yMax = maxVal + span * 0.08;
-
-    const longBands = (detail.long_disposition_periods || [])
-      .map((p) => snapPeriodToSeries(p, dates))
-      .filter((b): b is { x1: string; x2: string } => b !== null);
-
-    const shortBands = (detail.short_disposition_periods || [])
-      .map((p) => snapPeriodToSeries(p, dates))
-      .filter((b): b is { x1: string; x2: string } => b !== null);
 
     return {
       series: sortedSeries,
       yDomain: [yBottom, yMax] as [number, number],
-      yLongBottom,
-      yLongTop,
-      yShortBottom: yBottom,
-      yShortTop,
-      longBands,
-      shortBands,
     };
   }, [detail]);
 
@@ -848,6 +826,7 @@ export function DoubleBladeTab({
                   <ComposedChart
                     data={chartModel.series}
                     margin={{ top: 10, right: 20, left: 4, bottom: 5 }}
+                    barGap="-100%"
                   >
                     <CartesianGrid stroke="#1F2737" strokeDasharray="3 3" />
                     <XAxis
@@ -858,45 +837,43 @@ export function DoubleBladeTab({
                       minTickGap={24}
                     />
                     <YAxis
+                      yAxisId="ratio"
                       domain={chartModel.yDomain}
                       tick={{ fill: "#94A3B8", fontSize: 11 }}
                       tickLine={false}
                       axisLine={{ stroke: "#1F2737" }}
-                      tickFormatter={(v: number) => v.toFixed(2)}
-                      width={56}
+                      tickFormatter={(v: number) => v.toFixed(4)}
+                      width={64}
                     />
+                    <YAxis yAxisId="band" domain={[0, 100]} hide />
                     <Tooltip content={<RatioChartTooltip />} />
                     <ReferenceLine
+                      yAxisId="ratio"
                       y={detail.avg_ratio}
                       stroke="#F59E0B"
                       strokeDasharray="5 5"
                       strokeWidth={1.5}
                     />
-                    {chartModel.longBands.map((b, idx) => (
-                      <ReferenceArea
-                        key={`long-${idx}`}
-                        x1={b.x1}
-                        x2={b.x2}
-                        y1={chartModel.yLongBottom}
-                        y2={chartModel.yLongTop}
-                        fill="#EF4444"
-                        fillOpacity={0.55}
-                        ifOverflow="extendDomain"
-                      />
-                    ))}
-                    {chartModel.shortBands.map((b, idx) => (
-                      <ReferenceArea
-                        key={`short-${idx}`}
-                        x1={b.x1}
-                        x2={b.x2}
-                        y1={chartModel.yShortBottom}
-                        y2={chartModel.yShortTop}
-                        fill="#A855F7"
-                        fillOpacity={0.55}
-                        ifOverflow="extendDomain"
-                      />
-                    ))}
+                    <Bar
+                      yAxisId="band"
+                      dataKey="long_band"
+                      fill="#EF4444"
+                      fillOpacity={0.8}
+                      radius={[2, 2, 2, 2]}
+                      barSize={12}
+                      isAnimationActive={false}
+                    />
+                    <Bar
+                      yAxisId="band"
+                      dataKey="short_band"
+                      fill="#A855F7"
+                      fillOpacity={0.8}
+                      radius={[2, 2, 2, 2]}
+                      barSize={12}
+                      isAnimationActive={false}
+                    />
                     <Line
+                      yAxisId="ratio"
                       type="monotone"
                       dataKey="ratio"
                       stroke="#38BDF8"

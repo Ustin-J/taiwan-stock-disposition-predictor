@@ -185,13 +185,13 @@ def _compute_pair_metrics(
     valid_mask = short_closes > 0
     ratios = long_closes[valid_mask] / short_closes[valid_mask]
     avg_ratio_raw = float(np.mean(ratios)) if len(ratios) > 0 else 0.0
-    avg_ratio = round(avg_ratio_raw, 2)
+    avg_ratio = round(avg_ratio_raw, 4)
 
     current_ratio_raw = (long_price / short_price) if short_price > 0 else 0.0
-    current_ratio = round(current_ratio_raw, 2)
+    current_ratio = round(current_ratio_raw, 4)
 
-    if avg_ratio > 0:
-        deviation_pct = round((current_ratio - avg_ratio) / avg_ratio * 100.0, 1)
+    if avg_ratio_raw > 0:
+        deviation_pct = round((current_ratio_raw - avg_ratio_raw) / avg_ratio_raw * 100.0, 2)
     else:
         deviation_pct = 0.0
 
@@ -208,6 +208,7 @@ def _compute_pair_metrics(
     return {
         "similarity_pct": similarity_pct,
         "avg_ratio": avg_ratio,
+        "avg_ratio_raw": avg_ratio_raw,
         "current_ratio": current_ratio,
         "deviation_pct": deviation_pct,
         "is_flat": is_flat,
@@ -504,27 +505,7 @@ def get_pair_detail(db: Session, long_id: str, short_id: str) -> dict[str, Any]:
     )
 
     metrics = _compute_pair_metrics(aligned, l_price, s_price)
-    avg_ratio = metrics["avg_ratio"]
-
-    series: list[dict[str, Any]] = []
-    for d, l_bar, s_bar in aligned:
-        lc = float(l_bar["close"])
-        sc = float(s_bar["close"])
-        ratio = round(lc / sc, 2) if sc > 0 else 0.0
-        dev = round((ratio - avg_ratio) / avg_ratio * 100.0, 1) if avg_ratio > 0 else 0.0
-        series.append(
-            {
-                "date": d.isoformat(),
-                "ratio": ratio,
-                "deviation_pct": dev,
-                "long_close": round(lc, 2),
-                "short_close": round(sc, 2),
-                "long_chg_pct": round(float(l_bar["change_pct"]), 2),
-                "short_chg_pct": round(float(s_bar["change_pct"]), 2),
-            }
-        )
-
-    recent_table = list(reversed(series[-20:]))
+    avg_ratio_raw = metrics["avg_ratio_raw"]
     min_date = aligned[0][0]
 
     # Prediction lookup for disposition_status
@@ -546,6 +527,42 @@ def get_pair_detail(db: Session, long_id: str, short_id: str) -> dict[str, Any]:
     s_status, s_rem, s_dtd, s_periods = _get_stock_disposition_info(
         db, sid, today_tw, min_date, pred_days_map
     )
+
+    l_ranges = [
+        (date.fromisoformat(p["start_date"]), date.fromisoformat(p["end_date"]))
+        for p in l_periods
+    ]
+    s_ranges = [
+        (date.fromisoformat(p["start_date"]), date.fromisoformat(p["end_date"]))
+        for p in s_periods
+    ]
+
+    series: list[dict[str, Any]] = []
+    for d, l_bar, s_bar in aligned:
+        lc = float(l_bar["close"])
+        sc = float(s_bar["close"])
+        raw_ratio = (lc / sc) if sc > 0 else 0.0
+        ratio = round(raw_ratio, 4)
+        dev = (
+            round((raw_ratio - avg_ratio_raw) / avg_ratio_raw * 100.0, 2)
+            if avg_ratio_raw > 0
+            else 0.0
+        )
+        series.append(
+            {
+                "date": d.isoformat(),
+                "ratio": ratio,
+                "deviation_pct": dev,
+                "long_close": round(lc, 2),
+                "short_close": round(sc, 2),
+                "long_chg_pct": round(float(l_bar["change_pct"]), 2),
+                "short_chg_pct": round(float(s_bar["change_pct"]), 2),
+                "long_in_disposition": any(ps <= d <= pe for ps, pe in l_ranges),
+                "short_in_disposition": any(ps <= d <= pe for ps, pe in s_ranges),
+            }
+        )
+
+    recent_table = list(reversed(series[-20:]))
 
     l_ind = get_industry(lid)
     s_ind = get_industry(sid)

@@ -355,6 +355,8 @@ export interface DoubleBladeSeriesPoint {
   short_close: number;
   long_chg_pct: number;
   short_chg_pct: number;
+  long_in_disposition?: boolean;
+  short_in_disposition?: boolean;
 }
 
 export interface DoubleBladeDispositionPeriod {
