@@ -224,6 +224,51 @@ class DispositionPerformanceResponse(BaseModel):
     sync_message: str = ""
 
 
+class SignalBacktestSummaryItem(BaseModel):
+    triggered_count: int
+    settled_count: int
+    win_count: int
+    win_rate_pct: float
+    avg_return_pct: float
+    median_return_pct: float
+    max_gain_pct: float
+    max_loss_pct: float
+
+
+class SignalBacktestSummary(BaseModel):
+    prodigal: SignalBacktestSummaryItem
+    sunset: SignalBacktestSummaryItem
+    ma20_pullback: SignalBacktestSummaryItem
+
+
+class SignalBacktestTradeItem(BaseModel):
+    stock_id: str
+    stock_name: str
+    market: str
+    signal_type: str
+    signal_label: str
+    period: str
+    pre_6d_return_pct: float
+    base_price: float
+    entry_date: str
+    entry_price: float
+    exit_date: Optional[str] = None
+    exit_price: Optional[float] = None
+    return_pct: Optional[float] = None
+    status: str
+    result_label: str
+
+
+class SignalBacktestResponse(BaseModel):
+    start_date: str
+    data_date: str
+    total_bullish_dispositions: int
+    summary: SignalBacktestSummary
+    trades: list[SignalBacktestTradeItem]
+    is_initializing: bool = False
+    sync_message: str = ""
+
+
 # 5. Alerts
 class AlertItem(BaseModel):
     id: int

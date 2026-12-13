@@ -18,6 +18,7 @@ import type {
   PredictionSortBy,
   PredictionsResponse,
   RealtimeQuotesResponse,
+  SignalBacktestResponse,
 } from "@/types/api";
 
 const API_BASE_URL =
@@ -140,6 +141,15 @@ export async function getDispositionStats(params: {
   const { forceMock: _ignored, ...query } = params;
   const data = await fetchJsonWithTimeout<DispositionStatsResponse>(
     `/api/stats/disposition-performance${buildQuery(query)}`
+  );
+  return { data, source: "live" };
+}
+
+export async function getSignalBacktest(
+  startDate = "2026-08-10"
+): Promise<ApiResult<SignalBacktestResponse>> {
+  const data = await fetchJsonWithTimeout<SignalBacktestResponse>(
+    `/api/stats/signal-backtest${buildQuery({ start_date: startDate })}`
   );
   return { data, source: "live" };
 }

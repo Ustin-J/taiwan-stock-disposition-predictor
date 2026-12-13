@@ -233,6 +233,51 @@ export interface DispositionStatsResponse {
   sync_message?: string;
 }
 
+export type SignalBacktestType = "PRODIGAL" | "SUNSET" | "MA20_PULLBACK";
+
+export interface SignalBacktestSummaryItem {
+  triggered_count: number;
+  settled_count: number;
+  win_count: number;
+  win_rate_pct: number;
+  avg_return_pct: number;
+  median_return_pct: number;
+  max_gain_pct: number;
+  max_loss_pct: number;
+}
+
+export interface SignalBacktestTradeItem {
+  stock_id: string;
+  stock_name: string;
+  market: string;
+  signal_type: SignalBacktestType | string;
+  signal_label: string;
+  period: string;
+  pre_6d_return_pct: number;
+  base_price: number;
+  entry_date: string;
+  entry_price: number;
+  exit_date: string | null;
+  exit_price: number | null;
+  return_pct: number | null;
+  status: "win" | "loss" | "ongoing" | string;
+  result_label: string;
+}
+
+export interface SignalBacktestResponse {
+  start_date: string;
+  data_date: string;
+  total_bullish_dispositions: number;
+  summary: {
+    prodigal: SignalBacktestSummaryItem;
+    sunset: SignalBacktestSummaryItem;
+    ma20_pullback: SignalBacktestSummaryItem;
+  };
+  trades: SignalBacktestTradeItem[];
+  is_initializing?: boolean;
+  sync_message?: string;
+}
+
 export interface AlertItem {
   id: number;
   stock_id: string;

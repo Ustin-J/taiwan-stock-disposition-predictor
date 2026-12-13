@@ -13,11 +13,12 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { getDispositionStats } from "@/lib/api";
+import { getDispositionStats, getSignalBacktest } from "@/lib/api";
 import { InitializingCard } from "@/components/InitializingCard";
 import type { DataSourceMode } from "@/lib/api";
 import {
   formatMarketLabel,
+  formatPrice,
   formatSignedPct,
   getTwColorClass,
 } from "@/lib/format";
@@ -26,6 +27,8 @@ import type {
   DispositionTotalDays,
   MarketType,
   OffenseTypeFilter,
+  SignalBacktestResponse,
+  SignalBacktestSummaryItem,
 } from "@/types/api";
 
 interface StatsTabProps {
@@ -33,7 +36,24 @@ interface StatsTabProps {
   onDataSourceChange: (source: DataSourceMode) => void;
 }
 
+type StatsSubTab = "performance" | "signal-backtest";
+type SignalFilter = "ALL" | "PRODIGAL" | "SUNSET" | "MA20_PULLBACK";
+type ResultFilter = "ALL" | "win" | "loss";
+
+function getSignalBadgeClass(sigType: string): string {
+  switch (sigType) {
+    case "SUNSET":
+      return "bg-fuchsia-500/15 text-fuchsia-300 border-fuchsia-400/40";
+    case "MA20_PULLBACK":
+      return "bg-cyan-500/15 text-cyan-300 border-cyan-400/40";
+    case "PRODIGAL":
+    default:
+      return "bg-emerald-500/15 text-emerald-300 border-emerald-500/40";
+  }
+}
+
 export function StatsTab({ forceMock, onDataSourceChange }: StatsTabProps) {
+  const [subTab, setSubTab] = useState<StatsSubTab>("performance");
   const [market, setMarket] = useState<MarketType>("ALL");
   const [totalDaysFilter, setTotalDaysFilter] = useState<DispositionTotalDays>("ALL");
   const [offenseType, setOffenseType] = useState<OffenseTypeFilter>("ALL");
@@ -43,6 +63,12 @@ export function StatsTab({ forceMock, onDataSourceChange }: StatsTabProps) {
   const [isInitializing, setIsInitializing] = useState(true);
   const [syncMessage, setSyncMessage] = useState<string>("");
   const [error, setError] = useState<string | null>(null);
+
+  const [backtest, setBacktest] = useState<SignalBacktestResponse | null>(null);
+  const [btLoading, setBtLoading] = useState(false);
+  const [btError, setBtError] = useState<string | null>(null);
+  const [sigFilter, setSigFilter] = useState<SignalFilter>("ALL");
+  const [resFilter, setResFilter] = useState<ResultFilter>("ALL");
 
   const fetchStats = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
@@ -66,20 +92,381 @@ export function StatsTab({ forceMock, onDataSourceChange }: StatsTabProps) {
     }
   }, [market, totalDaysFilter, offenseType, lookbackDays, onDataSourceChange]);
 
+  const fetchBacktest = useCallback(async (silent = false) => {
+    if (!silent) setBtLoading(true);
+    try {
+      const res = await getSignalBacktest("2026-08-10");
+      setBacktest(res.data);
+      setIsInitializing(Boolean(res.data.is_initializing));
+      setSyncMessage(res.data.sync_message || "");
+      onDataSourceChange(res.source);
+      setBtError(null);
+    } catch (err) {
+      onDataSourceChange("error");
+      setBtError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBtLoading(false);
+    }
+  }, [onDataSourceChange]);
+
   useEffect(() => {
     fetchStats();
   }, [fetchStats]);
 
   useEffect(() => {
+    if (subTab === "signal-backtest" && !backtest && !btLoading) {
+      fetchBacktest();
+    }
+  }, [subTab, backtest, btLoading, fetchBacktest]);
+
+  useEffect(() => {
     if (!isInitializing) return;
     const timer = setInterval(() => {
-      fetchStats(true);
+      if (subTab === "signal-backtest") {
+        fetchBacktest(true);
+      } else {
+        fetchStats(true);
+      }
     }, 3000);
     return () => clearInterval(timer);
-  }, [isInitializing, fetchStats]);
+  }, [isInitializing, subTab, fetchStats, fetchBacktest]);
+
+  const filteredTrades = (backtest?.trades ?? []).filter((t) => {
+    if (sigFilter !== "ALL" && t.signal_type !== sigFilter) return false;
+    if (resFilter !== "ALL" && t.status !== resFilter) return false;
+    return true;
+  });
 
   return (
     <div className="space-y-5">
+      {/* Sub-Tab Switcher */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="inline-flex items-center bg-[#12161F] p-1 rounded-xl border border-[#1F2737]">
+          <button
+            type="button"
+            onClick={() => setSubTab("performance")}
+            className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+              subTab === "performance"
+                ? "bg-amber-500/20 text-amber-400 border border-amber-500/30"
+                : "text-slate-400 hover:text-slate-200"
+            }`}
+          >
+            處置前後單日統計
+          </button>
+          <button
+            type="button"
+            onClick={() => setSubTab("signal-backtest")}
+            className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+              subTab === "signal-backtest"
+                ? "bg-cyan-500/20 text-cyan-300 border border-cyan-400/40"
+                : "text-slate-400 hover:text-slate-200"
+            }`}
+          >
+            新制訊號勝率回測（2026/08/10 起）
+          </button>
+        </div>
+      </div>
+
+      {subTab === "signal-backtest" ? (
+        <div className="space-y-5">
+          {btError && (
+            <div className="px-4 py-3 rounded-lg bg-red-500/15 border border-red-500/40 text-red-300 text-xs font-mono">
+              ⚠️ 新制訊號勝率回測載入失敗：{btError}
+            </div>
+          )}
+
+          {/* Formula Note */}
+          <div className="rounded-xl bg-slate-900/70 border border-amber-500/30 px-4 py-3 flex flex-col lg:flex-row lg:items-center justify-between gap-2 text-xs">
+            <div className="text-slate-300">
+              <span className="font-semibold text-amber-400">回測口訣：</span>
+              統計範圍：2026-08-10 新制起｜僅計入漲太兇進處置標的｜訊號日收盤買進、抱至出關日收盤結算（報酬 &gt; 0% 為成功）
+            </div>
+            <div className="text-slate-400 font-mono shrink-0">
+              漲多處置樣本：
+              <span className="text-slate-200 font-semibold">
+                {backtest ? backtest.total_bullish_dispositions : "—"}
+              </span>{" "}
+              檔 ｜ 基準日：{backtest?.data_date || "—"}
+            </div>
+          </div>
+
+          {btLoading || isInitializing ? (
+            <InitializingCard message={syncMessage || "正在載入歷史訊號勝率回測..."} />
+          ) : backtest ? (
+            <>
+              {/* 3-Column Summary Cards */}
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                {(
+                  [
+                    {
+                      title: "浪子回頭（-10%）",
+                      subtitle: "處置期間收盤較基準價 <= -10%",
+                      data: backtest.summary.prodigal,
+                      accentBorder: "border-emerald-500/40",
+                      accentText: "text-emerald-300",
+                      accentBg: "bg-emerald-500/10",
+                    },
+                    {
+                      title: "日落西山（-20%）",
+                      subtitle: "處置期間收盤較基準價 <= -20%",
+                      data: backtest.summary.sunset,
+                      accentBorder: "border-fuchsia-400/40",
+                      accentText: "text-fuchsia-300",
+                      accentBg: "bg-fuchsia-500/10",
+                    },
+                    {
+                      title: "柳暗花明（20MA）",
+                      subtitle: "處置期間拉回月線 ±2% 支撐區",
+                      data: backtest.summary.ma20_pullback,
+                      accentBorder: "border-cyan-400/40",
+                      accentText: "text-cyan-300",
+                      accentBg: "bg-cyan-500/10",
+                    },
+                  ] as {
+                    title: string;
+                    subtitle: string;
+                    data: SignalBacktestSummaryItem;
+                    accentBorder: string;
+                    accentText: string;
+                    accentBg: string;
+                  }[]
+                ).map((card) => (
+                  <div
+                    key={card.title}
+                    className={`rounded-xl bg-[#12161F] border ${card.accentBorder} p-4 flex flex-col justify-between gap-3`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className={`text-sm font-bold ${card.accentText}`}>
+                          {card.title}
+                        </div>
+                        <div className="text-[11px] text-slate-400 mt-0.5">
+                          {card.subtitle}
+                        </div>
+                      </div>
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[11px] font-mono ${card.accentBg} ${card.accentText} border ${card.accentBorder}`}
+                      >
+                        觸發 {card.data.triggered_count} 筆
+                      </span>
+                    </div>
+
+                    <div className="flex items-baseline justify-between border-y border-[#1F2737] py-3">
+                      <div>
+                        <div className="text-[11px] text-slate-400">出關勝率</div>
+                        <div className={`text-3xl font-bold font-mono tabular-nums ${card.accentText}`}>
+                          {card.data.settled_count > 0
+                            ? `${card.data.win_rate_pct.toFixed(1)}%`
+                            : "—"}
+                        </div>
+                      </div>
+                      <div className="text-right">
+                        <div className="text-[11px] text-slate-400">成功 / 已結算</div>
+                        <div className="text-base font-mono font-semibold text-slate-200">
+                          {card.data.win_count} / {card.data.settled_count}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-2 text-xs font-mono tabular-nums">
+                      <div>
+                        <div className="text-[10px] text-slate-500 font-sans">平均報酬</div>
+                        <div className={`font-semibold ${getTwColorClass(card.data.avg_return_pct)}`}>
+                          {card.data.settled_count > 0
+                            ? formatSignedPct(card.data.avg_return_pct, 2)
+                            : "—"}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[10px] text-slate-500 font-sans">最大獲利</div>
+                        <div className="text-red-400 font-semibold">
+                          {card.data.settled_count > 0
+                            ? formatSignedPct(card.data.max_gain_pct, 2)
+                            : "—"}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[10px] text-slate-500 font-sans">最大虧損</div>
+                        <div className="text-emerald-400 font-semibold">
+                          {card.data.settled_count > 0
+                            ? formatSignedPct(card.data.max_loss_pct, 2)
+                            : "—"}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {/* Detail Table & Filters */}
+              <section className="rounded-xl bg-[#12161F] border border-[#1F2737] overflow-hidden">
+                <div className="px-4 py-3 border-b border-[#1F2737] flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h3 className="text-sm font-semibold text-slate-200">
+                      訊號觸發逐筆回測明細
+                    </h3>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      顯示 {filteredTrades.length} 筆（依觸發日由新到舊排序）
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex items-center bg-[#0B0E14] p-1 rounded-lg border border-[#1F2737]">
+                      {(
+                        [
+                          { value: "ALL", label: "全部訊號" },
+                          { value: "PRODIGAL", label: "浪子回頭" },
+                          { value: "SUNSET", label: "日落西山" },
+                          { value: "MA20_PULLBACK", label: "柳暗花明" },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          onClick={() => setSigFilter(opt.value)}
+                          className={`px-2.5 py-1 rounded text-xs font-medium transition-colors cursor-pointer ${
+                            sigFilter === opt.value
+                              ? "bg-cyan-500/20 text-cyan-300"
+                              : "text-slate-400 hover:text-slate-200"
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="flex items-center bg-[#0B0E14] p-1 rounded-lg border border-[#1F2737]">
+                      {(
+                        [
+                          { value: "ALL", label: "全部結果" },
+                          { value: "win", label: "僅看成功" },
+                          { value: "loss", label: "僅看失敗" },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          onClick={() => setResFilter(opt.value)}
+                          className={`px-2.5 py-1 rounded text-xs font-medium transition-colors cursor-pointer ${
+                            resFilter === opt.value
+                              ? "bg-amber-500/20 text-amber-400"
+                              : "text-slate-400 hover:text-slate-200"
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="border-b border-[#1F2737] bg-[#161B26] text-[11px] font-semibold text-slate-400">
+                        <th className="py-2.5 px-4 whitespace-nowrap">股票名稱 / 代碼</th>
+                        <th className="py-2.5 px-3 whitespace-nowrap">訊號類型</th>
+                        <th className="py-2.5 px-3 whitespace-nowrap">處置區間 (前6日)</th>
+                        <th className="py-2.5 px-3 text-right whitespace-nowrap">觸發日 (買進價)</th>
+                        <th className="py-2.5 px-3 text-right whitespace-nowrap">出關日 (出場價)</th>
+                        <th className="py-2.5 px-3 text-right whitespace-nowrap">持有報酬率</th>
+                        <th className="py-2.5 px-4 text-center whitespace-nowrap">判定結果</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#1F2737] font-mono tabular-nums">
+                      {filteredTrades.length === 0 ? (
+                        <tr>
+                          <td colSpan={7} className="py-10 text-center text-slate-500 font-sans">
+                            查無符合條件的訊號觸發紀錄
+                          </td>
+                        </tr>
+                      ) : (
+                        filteredTrades.map((t, idx) => (
+                          <tr
+                            key={`${t.stock_id}-${t.signal_type}-${t.entry_date}-${idx}`}
+                            className="hover:bg-[#181D29]"
+                          >
+                            <td className="py-2.5 px-4 font-sans whitespace-nowrap">
+                              <span className="font-semibold text-slate-100">
+                                {t.stock_name}
+                              </span>{" "}
+                              <span className="font-mono text-slate-400">
+                                {t.stock_id}
+                              </span>{" "}
+                              <span className="text-[10px] px-1 py-0.5 rounded bg-slate-800 text-slate-400">
+                                {formatMarketLabel(t.market)}
+                              </span>
+                            </td>
+                            <td className="py-2.5 px-3 font-sans whitespace-nowrap">
+                              <span
+                                className={`inline-block px-2 py-0.5 rounded border text-[11px] font-semibold ${getSignalBadgeClass(
+                                  t.signal_type
+                                )}`}
+                              >
+                                {t.signal_label}
+                              </span>
+                            </td>
+                            <td className="py-2.5 px-3 whitespace-nowrap text-slate-300">
+                              <div>{t.period}</div>
+                              <div className="text-[10px] text-red-400">
+                                前6日 {formatSignedPct(t.pre_6d_return_pct, 1)}
+                              </div>
+                            </td>
+                            <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                              <div className="text-slate-200">{t.entry_date}</div>
+                              <div className="text-[11px] text-slate-400">
+                                {formatPrice(t.entry_price)} 元
+                              </div>
+                            </td>
+                            <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                              {t.exit_date && t.exit_price != null ? (
+                                <>
+                                  <div className="text-slate-200">{t.exit_date}</div>
+                                  <div className="text-[11px] text-slate-400">
+                                    {formatPrice(t.exit_price)} 元
+                                  </div>
+                                </>
+                              ) : (
+                                <span className="text-slate-500 font-sans">尚未出關</span>
+                              )}
+                            </td>
+                            <td
+                              className={`py-2.5 px-3 text-right font-bold whitespace-nowrap ${
+                                t.return_pct != null
+                                  ? getTwColorClass(t.return_pct)
+                                  : "text-slate-500"
+                              }`}
+                            >
+                              {t.return_pct != null
+                                ? formatSignedPct(t.return_pct, 2)
+                                : "—"}
+                            </td>
+                            <td className="py-2.5 px-4 text-center font-sans whitespace-nowrap">
+                              {t.status === "win" ? (
+                                <span className="inline-block px-2 py-0.5 rounded bg-red-500/20 text-red-300 border border-red-500/40 text-[11px] font-semibold">
+                                  成功
+                                </span>
+                              ) : t.status === "loss" ? (
+                                <span className="inline-block px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 text-[11px] font-semibold">
+                                  失敗
+                                </span>
+                              ) : (
+                                <span className="inline-block px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40 text-[11px] font-semibold">
+                                  進行中
+                                </span>
+                              )}
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+            </>
+          ) : null}
+        </div>
+      ) : (
+        <>
       {error && (
         <div className="px-4 py-3 rounded-lg bg-red-500/15 border border-red-500/40 text-red-300 text-xs font-mono">
           ⚠️ 處置前後統計載入失敗：{error}
@@ -424,6 +811,8 @@ export function StatsTab({ forceMock, onDataSourceChange }: StatsTabProps) {
           </section>
         </>
       ) : null}
+        </>
+      )}
     </div>
   );
 }

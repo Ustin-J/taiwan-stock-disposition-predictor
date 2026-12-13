@@ -30,6 +30,7 @@ from backend.api.schemas import (
     HealthResponse,
     PredictionsResponse,
     RealtimeQuotesResponse,
+    SignalBacktestResponse,
 )
 from backend.db.crud import ensure_active_flags_for_today
 from backend.db.database import get_db
@@ -44,6 +45,7 @@ from backend.engine.indicators import update_quote_indicators
 from backend.engine.stats_engine import compute_disposition_performance
 from backend.engine.tingpai import evaluate_predictions, is_taiwan_market_open
 from backend.services.double_blade import get_double_blade_pairs, get_pair_detail
+from backend.services.stats_service import compute_signal_backtest
 from backend.sync_state import get_sync_state
 
 TZ_TAIPEI = timezone(timedelta(hours=8))
@@ -584,6 +586,57 @@ def get_disposition_performance(
         lookback_days=lookback_days,
     )
     sync = get_sync_state()
+    res["is_initializing"] = sync["is_initializing"]
+    res["sync_message"] = sync["sync_message"]
+    return res
+
+
+def _compute_signal_backtest_sync(start_dt: date) -> dict[str, Any]:
+    from backend.db.database import SessionLocal
+
+    with SessionLocal() as thread_db:
+        return compute_signal_backtest(thread_db, start_date=start_dt)
+
+
+# 4b. GET /api/stats/signal-backtest
+@router.get("/stats/signal-backtest", response_model=SignalBacktestResponse)
+async def get_signal_backtest(
+    start_date: str = Query("2026-08-10"),
+) -> dict[str, Any]:
+    try:
+        start_dt = date.fromisoformat(start_date.strip())
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=400, detail="Invalid start_date format, expected YYYY-MM-DD"
+        ) from exc
+
+    sync = get_sync_state()
+    if sync["is_initializing"]:
+        empty_sum = {
+            "triggered_count": 0,
+            "settled_count": 0,
+            "win_count": 0,
+            "win_rate_pct": 0.0,
+            "avg_return_pct": 0.0,
+            "median_return_pct": 0.0,
+            "max_gain_pct": 0.0,
+            "max_loss_pct": 0.0,
+        }
+        return {
+            "start_date": start_dt.isoformat(),
+            "data_date": datetime.now(TZ_TAIPEI).date().isoformat(),
+            "total_bullish_dispositions": 0,
+            "summary": {
+                "prodigal": dict(empty_sum),
+                "sunset": dict(empty_sum),
+                "ma20_pullback": dict(empty_sum),
+            },
+            "trades": [],
+            "is_initializing": True,
+            "sync_message": sync["sync_message"],
+        }
+
+    res = await asyncio.to_thread(_compute_signal_backtest_sync, start_dt)
     res["is_initializing"] = sync["is_initializing"]
     res["sync_message"] = sync["sync_message"]
     return res
