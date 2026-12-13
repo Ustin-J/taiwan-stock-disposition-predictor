@@ -591,17 +591,20 @@ def get_disposition_performance(
     return res
 
 
-def _compute_signal_backtest_sync(start_dt: date) -> dict[str, Any]:
+def _compute_signal_backtest_sync(start_dt: date, exclude_last_day: bool) -> dict[str, Any]:
     from backend.db.database import SessionLocal
 
     with SessionLocal() as thread_db:
-        return compute_signal_backtest(thread_db, start_date=start_dt)
+        return compute_signal_backtest(
+            thread_db, start_date=start_dt, exclude_last_day=exclude_last_day
+        )
 
 
 # 4b. GET /api/stats/signal-backtest
 @router.get("/stats/signal-backtest", response_model=SignalBacktestResponse)
 async def get_signal_backtest(
     start_date: str = Query("2026-08-10"),
+    exclude_last_day: bool = Query(False),
 ) -> dict[str, Any]:
     try:
         start_dt = date.fromisoformat(start_date.strip())
@@ -625,6 +628,7 @@ async def get_signal_backtest(
         return {
             "start_date": start_dt.isoformat(),
             "data_date": datetime.now(TZ_TAIPEI).date().isoformat(),
+            "earliest_sample_date": None,
             "total_bullish_dispositions": 0,
             "summary": {
                 "prodigal": dict(empty_sum),
@@ -636,7 +640,7 @@ async def get_signal_backtest(
             "sync_message": sync["sync_message"],
         }
 
-    res = await asyncio.to_thread(_compute_signal_backtest_sync, start_dt)
+    res = await asyncio.to_thread(_compute_signal_backtest_sync, start_dt, exclude_last_day)
     res["is_initializing"] = sync["is_initializing"]
     res["sync_message"] = sync["sync_message"]
     return res

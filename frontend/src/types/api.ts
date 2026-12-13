@@ -267,6 +267,7 @@ export interface SignalBacktestTradeItem {
 export interface SignalBacktestResponse {
   start_date: string;
   data_date: string;
+  earliest_sample_date?: string | null;
   total_bullish_dispositions: number;
   summary: {
     prodigal: SignalBacktestSummaryItem;

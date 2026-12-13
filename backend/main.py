@@ -313,6 +313,24 @@ def _bootstrap_empty_db_in_background() -> None:
 
     _run_phase2_backfill_if_needed()
 
+    # Background 2026-08-10+ disposition & quote backfill (only if missing Aug/Sep history)
+    try:
+        from datetime import date
+        from sqlalchemy import func, select
+        from backend.crawler.backfill import backfill_historical_dispositions_and_quotes
+        from backend.db.database import SessionLocal
+        from backend.db.models import DispositionHistory
+
+        need_hist_backfill = False
+        with SessionLocal() as db:
+            min_disp_dt = db.scalar(select(func.min(DispositionHistory.start_date)))
+            if min_disp_dt is None or min_disp_dt > date(2026, 8, 25):
+                need_hist_backfill = True
+        if need_hist_backfill:
+            backfill_historical_dispositions_and_quotes()
+    except Exception as exc:
+        logger.warning("Background 2026-08-10+ historical backfill skipped: %s", exc)
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:

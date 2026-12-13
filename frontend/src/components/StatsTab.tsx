@@ -69,6 +69,7 @@ export function StatsTab({ forceMock, onDataSourceChange }: StatsTabProps) {
   const [btError, setBtError] = useState<string | null>(null);
   const [sigFilter, setSigFilter] = useState<SignalFilter>("ALL");
   const [resFilter, setResFilter] = useState<ResultFilter>("ALL");
+  const [excludeLastDay, setExcludeLastDay] = useState<boolean>(false);
 
   const fetchStats = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
@@ -95,7 +96,7 @@ export function StatsTab({ forceMock, onDataSourceChange }: StatsTabProps) {
   const fetchBacktest = useCallback(async (silent = false) => {
     if (!silent) setBtLoading(true);
     try {
-      const res = await getSignalBacktest("2026-08-10");
+      const res = await getSignalBacktest("2026-08-10", excludeLastDay);
       setBacktest(res.data);
       setIsInitializing(Boolean(res.data.is_initializing));
       setSyncMessage(res.data.sync_message || "");
@@ -107,17 +108,17 @@ export function StatsTab({ forceMock, onDataSourceChange }: StatsTabProps) {
     } finally {
       setBtLoading(false);
     }
-  }, [onDataSourceChange]);
+  }, [excludeLastDay, onDataSourceChange]);
 
   useEffect(() => {
     fetchStats();
   }, [fetchStats]);
 
   useEffect(() => {
-    if (subTab === "signal-backtest" && !backtest && !btLoading) {
+    if (subTab === "signal-backtest") {
       fetchBacktest();
     }
-  }, [subTab, backtest, btLoading, fetchBacktest]);
+  }, [subTab, excludeLastDay, fetchBacktest]);
 
   useEffect(() => {
     if (!isInitializing) return;
@@ -186,7 +187,11 @@ export function StatsTab({ forceMock, onDataSourceChange }: StatsTabProps) {
               <span className="text-slate-200 font-semibold">
                 {backtest ? backtest.total_bullish_dispositions : "—"}
               </span>{" "}
-              檔 ｜ 基準日：{backtest?.data_date || "—"}
+              檔 ｜ 最早樣本：
+              <span className="text-slate-200 font-semibold">
+                {backtest?.earliest_sample_date || "—"}
+              </span>{" "}
+              ｜ 基準日：{backtest?.data_date || "—"}
             </div>
           </div>
 
@@ -356,6 +361,19 @@ export function StatsTab({ forceMock, onDataSourceChange }: StatsTabProps) {
                         </button>
                       ))}
                     </div>
+
+                    <button
+                      type="button"
+                      onClick={() => setExcludeLastDay((prev) => !prev)}
+                      title="開啟後，處置最後一個交易日才出現浪子回頭／日落西山／柳暗花明的標的將不計入勝率統計"
+                      className={`px-3 py-1.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
+                        excludeLastDay
+                          ? "bg-amber-500/20 text-amber-300 border-amber-400/50"
+                          : "bg-[#0B0E14] text-slate-400 border-[#1F2737] hover:text-slate-200"
+                      }`}
+                    >
+                      {excludeLastDay ? "✓ 已排除處置最後一天觸發" : "排除處置最後一天觸發"}
+                    </button>
                   </div>
                 </div>
 

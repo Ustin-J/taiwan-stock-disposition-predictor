@@ -19,6 +19,12 @@ _CACHE_LOCK = threading.Lock()
 _BACKTEST_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 _CACHE_TTL_SEC = 600.0  # 10 minutes
 
+
+def invalidate_signal_backtest_cache() -> None:
+    """Clear in-memory signal backtest cache (e.g. after historical backfill)."""
+    with _CACHE_LOCK:
+        _BACKTEST_CACHE.clear()
+
 SIGNAL_LABELS: dict[str, str] = {
     "PRODIGAL": "浪子回頭 (-10%)",
     "SUNSET": "日落西山 (-20%)",
@@ -91,6 +97,7 @@ def _aggregate_signal(trades: list[dict[str, Any]], signal_type: str) -> dict[st
 def compute_signal_backtest(
     db: Session,
     start_date: date = date(2026, 8, 10),
+    exclude_last_day: bool = False,
 ) -> dict[str, Any]:
     """Backtest PRODIGAL, SUNSET, and MA20_PULLBACK signals for bullish dispositions."""
     today_tw = datetime.now(TZ_TAIPEI).date()
@@ -98,7 +105,7 @@ def compute_signal_backtest(
         select(DailyQuote.trade_date).order_by(desc(DailyQuote.trade_date)).limit(1)
     )
     data_date = latest_q_date or today_tw
-    cache_key = f"{start_date.isoformat()}|{data_date.isoformat()}"
+    cache_key = f"{start_date.isoformat()}|{data_date.isoformat()}|excl={int(exclude_last_day)}"
 
     now_ts = pytime.monotonic()
     with _CACHE_LOCK:
@@ -122,6 +129,7 @@ def compute_signal_backtest(
         empty_res = {
             "start_date": start_date.isoformat(),
             "data_date": data_date.isoformat(),
+            "earliest_sample_date": None,
             "total_bullish_dispositions": 0,
             "summary": {
                 "prodigal": _empty_signal_summary(),
@@ -153,6 +161,7 @@ def compute_signal_backtest(
             quotes_by_stock.setdefault(q.stock_id, []).append(q)
 
     bullish_count = 0
+    earliest_sample_date: Optional[date] = None
     trades: list[dict[str, Any]] = []
 
     for d in eligible_disps:
@@ -180,6 +189,8 @@ def compute_signal_backtest(
             continue
 
         bullish_count += 1
+        if earliest_sample_date is None or d.start_date < earliest_sample_date:
+            earliest_sample_date = d.start_date
 
         during_quotes = [
             q for q in s_quotes if d.start_date <= q.trade_date <= d.end_date
@@ -187,6 +198,7 @@ def compute_signal_backtest(
         if not during_quotes:
             continue
 
+        last_disp_trading_day = during_quotes[-1].trade_date
         post_quotes = [q for q in s_quotes if q.trade_date > d.end_date]
         exit_q = post_quotes[0] if post_quotes else None
 
@@ -234,6 +246,10 @@ def compute_signal_backtest(
         ):
             if entry_q is None:
                 continue
+            if exclude_last_day and (
+                entry_q.trade_date == last_disp_trading_day or entry_q.trade_date >= d.end_date
+            ):
+                continue
 
             entry_price = round(float(entry_q.close), 2)
             if exit_q is not None and float(exit_q.close) > 0:
@@ -274,6 +290,7 @@ def compute_signal_backtest(
     result = {
         "start_date": start_date.isoformat(),
         "data_date": data_date.isoformat(),
+        "earliest_sample_date": earliest_sample_date.isoformat() if earliest_sample_date else None,
         "total_bullish_dispositions": bullish_count,
         "summary": {
             "prodigal": _aggregate_signal(trades, "PRODIGAL"),

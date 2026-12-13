@@ -249,3 +249,149 @@ def run_backfill(
     }
     logger.info("Backfill complete: %s", summary)
     return summary
+
+
+def _iter_month_ranges(start_date: date, end_date: date) -> list[tuple[date, date]]:
+    """Split [start_date, end_date] into calendar-month chunks."""
+    ranges: list[tuple[date, date]] = []
+    cur = start_date
+    while cur <= end_date:
+        if cur.month == 12:
+            month_end = date(cur.year, 12, 31)
+        else:
+            month_end = date(cur.year, cur.month + 1, 1) - timedelta(days=1)
+        chunk_end = min(month_end, end_date)
+        ranges.append((cur, chunk_end))
+        cur = chunk_end + timedelta(days=1)
+    return ranges
+
+
+def backfill_historical_dispositions_and_quotes(
+    since_date: date = date(2026, 8, 10),
+    quote_start_date: date = date(2026, 7, 1),
+) -> dict[str, Any]:
+    """Backfill 2026-08-10+ dispositions (chunked by month) and 2026-07-01+ quotes via yfinance.
+
+    Follows strict 'fetch external HTTP first, then short SQLite WAL write' rule.
+    """
+    import time as pytime
+    import yfinance as yf
+    from sqlalchemy import func
+
+    from backend.crawler.fast_kline import _build_quote_rows_from_ohlcv, _extract_yf_ticker_records
+    from backend.crawler.twse import is_common_stock_id
+    from backend.db.database import SessionLocal
+
+    t0 = pytime.monotonic()
+    today_tw = datetime.now(TAIPEI_TZ).date()
+
+    # 1. Fetch monthly TWSE & TPEx dispositions outside any DB transaction
+    twse = TWSECrawler(rate_limit_sec=0.35)
+    tpex = TPExCrawler(rate_limit_sec=0.35)
+    merged_disps: dict[tuple[str, date], dict[str, Any]] = {}
+
+    for m_start, m_end in _iter_month_ranges(since_date, today_tw):
+        for row in twse.fetch_dispositions(m_start, m_end):
+            merged_disps[(row["stock_id"], row["start_date"])] = row
+        for row in tpex.fetch_dispositions(m_start, m_end):
+            merged_disps[(row["stock_id"], row["start_date"])] = row
+
+    disp_list = list(merged_disps.values())
+
+    # 2. Short DB write for dispositions, then find stocks missing 2026-07-01+ quotes
+    disps_saved = 0
+    targets: dict[str, tuple[str, str]] = {}
+    with SessionLocal() as db:
+        if disp_list:
+            disps_saved = bulk_upsert_disposition_history(db, disp_list)
+            refresh_disposition_active_flags(db, today_tw)
+
+        disp_rows = list(
+            db.scalars(
+                select(DispositionHistory).where(DispositionHistory.start_date >= since_date)
+            ).all()
+        )
+        all_sids = sorted({d.stock_id for d in disp_rows if is_common_stock_id(d.stock_id)})
+        min_date_map: dict[str, date] = {}
+        if all_sids:
+            for sid, min_dt in db.execute(
+                select(DailyQuote.stock_id, func.min(DailyQuote.trade_date))
+                .where(DailyQuote.stock_id.in_(all_sids))
+                .group_by(DailyQuote.stock_id)
+            ).all():
+                if min_dt is not None:
+                    min_date_map[sid] = min_dt
+
+        need_cutoff = quote_start_date + timedelta(days=14)
+        for d in disp_rows:
+            if not is_common_stock_id(d.stock_id):
+                continue
+            min_dt = min_date_map.get(d.stock_id)
+            if min_dt is None or min_dt > need_cutoff:
+                targets[d.stock_id] = (d.stock_name, d.market)
+
+    # 3. Batch-download yfinance history from 2026-07-01 outside any DB transaction
+    all_quote_rows: list[dict[str, Any]] = []
+    target_sids = sorted(targets.keys())
+    if target_sids:
+        end_str = (today_tw + timedelta(days=1)).isoformat()
+        start_str = quote_start_date.isoformat()
+        chunk_size = 50
+        for i in range(0, len(target_sids), chunk_size):
+            chunk_sids = target_sids[i : i + chunk_size]
+            ticker_map = {
+                sid: f"{sid}{'.TWO' if str(targets[sid][1]).upper() == 'TPEX' else '.TW'}"
+                for sid in chunk_sids
+            }
+            chunk_tickers = [ticker_map[sid] for sid in chunk_sids]
+            try:
+                df = yf.download(
+                    tickers=chunk_tickers,
+                    start=start_str,
+                    end=end_str,
+                    auto_adjust=False,
+                    group_by="ticker",
+                    threads=True,
+                    progress=False,
+                )
+                single_mode = len(chunk_tickers) == 1
+                for sid in chunk_sids:
+                    recs = _extract_yf_ticker_records(df, ticker_map[sid], single_mode)
+                    if recs:
+                        sname, smkt = targets[sid]
+                        all_quote_rows.extend(
+                            _build_quote_rows_from_ohlcv(
+                                stock_id=sid,
+                                stock_name=sname,
+                                market=smkt,
+                                records=recs,
+                            )
+                        )
+            except Exception as exc:
+                logger.warning("Historical yfinance download failed for chunk %d: %s", i, exc)
+
+    # 4. Short DB write for quotes & indicators, then invalidate signal backtest cache
+    quotes_saved = 0
+    if all_quote_rows:
+        with SessionLocal() as db:
+            quotes_saved = bulk_upsert_daily_quotes(db, all_quote_rows)
+            for sid in target_sids:
+                compute_indicators_for_stock(db, sid)
+            db.commit()
+
+    try:
+        from backend.services.stats_service import invalidate_signal_backtest_cache
+
+        invalidate_signal_backtest_cache()
+    except Exception:
+        pass
+
+    summary = {
+        "dispositions_fetched": len(disp_list),
+        "dispositions_saved": disps_saved,
+        "quote_target_stocks": len(target_sids),
+        "quotes_saved": quotes_saved,
+        "elapsed_sec": round(pytime.monotonic() - t0, 2),
+    }
+    logger.info("Historical 2026-08-10+ backfill complete: %s", summary)
+    return summary
