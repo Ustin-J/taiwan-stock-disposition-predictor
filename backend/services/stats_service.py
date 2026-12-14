@@ -98,14 +98,21 @@ def compute_signal_backtest(
     db: Session,
     start_date: date = date(2026, 8, 10),
     exclude_last_day: bool = False,
+    exit_timing: str = "release_day",
 ) -> dict[str, Any]:
     """Backtest PRODIGAL, SUNSET, and MA20_PULLBACK signals for bullish dispositions."""
+    if exit_timing not in ("release_day", "last_disp_day"):
+        exit_timing = "release_day"
+
     today_tw = datetime.now(TZ_TAIPEI).date()
     latest_q_date = db.scalar(
         select(DailyQuote.trade_date).order_by(desc(DailyQuote.trade_date)).limit(1)
     )
     data_date = latest_q_date or today_tw
-    cache_key = f"{start_date.isoformat()}|{data_date.isoformat()}|excl={int(exclude_last_day)}"
+    cache_key = (
+        f"{start_date.isoformat()}|{data_date.isoformat()}"
+        f"|excl={int(exclude_last_day)}|exit={exit_timing}"
+    )
 
     now_ts = pytime.monotonic()
     with _CACHE_LOCK:
@@ -129,6 +136,7 @@ def compute_signal_backtest(
         empty_res = {
             "start_date": start_date.isoformat(),
             "data_date": data_date.isoformat(),
+            "exit_timing": exit_timing,
             "earliest_sample_date": None,
             "total_bullish_dispositions": 0,
             "summary": {
@@ -200,7 +208,11 @@ def compute_signal_backtest(
 
         last_disp_trading_day = during_quotes[-1].trade_date
         post_quotes = [q for q in s_quotes if q.trade_date > d.end_date]
-        exit_q = post_quotes[0] if post_quotes else None
+        if exit_timing == "last_disp_day":
+            is_disp_finished = (s_quotes[-1].trade_date >= d.end_date) or bool(post_quotes)
+            exit_q = during_quotes[-1] if is_disp_finished else None
+        else:
+            exit_q = post_quotes[0] if post_quotes else None
 
         # Precompute index map for rolling 20MA lookup
         date_to_idx = {q.trade_date: idx for idx, q in enumerate(s_quotes)}
@@ -250,6 +262,8 @@ def compute_signal_backtest(
                 entry_q.trade_date == last_disp_trading_day or entry_q.trade_date >= d.end_date
             ):
                 continue
+            if exit_timing == "last_disp_day" and exit_q is not None and entry_q.trade_date >= exit_q.trade_date:
+                continue
 
             entry_price = round(float(entry_q.close), 2)
             if exit_q is not None and float(exit_q.close) > 0:
@@ -290,6 +304,7 @@ def compute_signal_backtest(
     result = {
         "start_date": start_date.isoformat(),
         "data_date": data_date.isoformat(),
+        "exit_timing": exit_timing,
         "earliest_sample_date": earliest_sample_date.isoformat() if earliest_sample_date else None,
         "total_bullish_dispositions": bullish_count,
         "summary": {

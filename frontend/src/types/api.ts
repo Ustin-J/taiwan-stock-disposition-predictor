@@ -234,6 +234,7 @@ export interface DispositionStatsResponse {
 }
 
 export type SignalBacktestType = "PRODIGAL" | "SUNSET" | "MA20_PULLBACK";
+export type SignalBacktestExitTiming = "release_day" | "last_disp_day";
 
 export interface SignalBacktestSummaryItem {
   triggered_count: number;
@@ -267,6 +268,7 @@ export interface SignalBacktestTradeItem {
 export interface SignalBacktestResponse {
   start_date: string;
   data_date: string;
+  exit_timing?: SignalBacktestExitTiming | string;
   earliest_sample_date?: string | null;
   total_bullish_dispositions: number;
   summary: {

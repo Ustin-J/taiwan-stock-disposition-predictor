@@ -27,6 +27,7 @@ import type {
   DispositionTotalDays,
   MarketType,
   OffenseTypeFilter,
+  SignalBacktestExitTiming,
   SignalBacktestResponse,
   SignalBacktestSummaryItem,
 } from "@/types/api";
@@ -70,6 +71,7 @@ export function StatsTab({ forceMock, onDataSourceChange }: StatsTabProps) {
   const [sigFilter, setSigFilter] = useState<SignalFilter>("ALL");
   const [resFilter, setResFilter] = useState<ResultFilter>("ALL");
   const [excludeLastDay, setExcludeLastDay] = useState<boolean>(false);
+  const [exitTiming, setExitTiming] = useState<SignalBacktestExitTiming>("release_day");
 
   const fetchStats = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
@@ -96,7 +98,7 @@ export function StatsTab({ forceMock, onDataSourceChange }: StatsTabProps) {
   const fetchBacktest = useCallback(async (silent = false) => {
     if (!silent) setBtLoading(true);
     try {
-      const res = await getSignalBacktest("2026-08-10", excludeLastDay);
+      const res = await getSignalBacktest("2026-08-10", excludeLastDay, exitTiming);
       setBacktest(res.data);
       setIsInitializing(Boolean(res.data.is_initializing));
       setSyncMessage(res.data.sync_message || "");
@@ -108,7 +110,7 @@ export function StatsTab({ forceMock, onDataSourceChange }: StatsTabProps) {
     } finally {
       setBtLoading(false);
     }
-  }, [excludeLastDay, onDataSourceChange]);
+  }, [excludeLastDay, exitTiming, onDataSourceChange]);
 
   useEffect(() => {
     fetchStats();
@@ -118,7 +120,7 @@ export function StatsTab({ forceMock, onDataSourceChange }: StatsTabProps) {
     if (subTab === "signal-backtest") {
       fetchBacktest();
     }
-  }, [subTab, excludeLastDay, fetchBacktest]);
+  }, [subTab, excludeLastDay, exitTiming, fetchBacktest]);
 
   useEffect(() => {
     if (!isInitializing) return;
@@ -180,7 +182,9 @@ export function StatsTab({ forceMock, onDataSourceChange }: StatsTabProps) {
           <div className="rounded-xl bg-slate-900/70 border border-amber-500/30 px-4 py-3 flex flex-col lg:flex-row lg:items-center justify-between gap-2 text-xs">
             <div className="text-slate-300">
               <span className="font-semibold text-amber-400">回測口訣：</span>
-              統計範圍：2026-08-10 新制起｜僅計入漲太兇進處置標的｜訊號日收盤買進、抱至出關日收盤結算（報酬 &gt; 0% 為成功）
+              {exitTiming === "last_disp_day"
+                ? "統計範圍：2026-08-10 新制起｜僅計入漲太兇進處置標的｜訊號日收盤買進、抱至處置最後一日收盤結算（報酬 > 0% 為成功）"
+                : "統計範圍：2026-08-10 新制起｜僅計入漲太兇進處置標的｜訊號日收盤買進、抱至出關日收盤結算（報酬 > 0% 為成功）"}
             </div>
             <div className="text-slate-400 font-mono shrink-0">
               漲多處置樣本：
@@ -258,7 +262,9 @@ export function StatsTab({ forceMock, onDataSourceChange }: StatsTabProps) {
 
                     <div className="flex items-baseline justify-between border-y border-[#1F2737] py-3">
                       <div>
-                        <div className="text-[11px] text-slate-400">出關勝率</div>
+                        <div className="text-[11px] text-slate-400">
+                          {exitTiming === "last_disp_day" ? "出場勝率" : "出關勝率"}
+                        </div>
                         <div className={`text-3xl font-bold font-mono tabular-nums ${card.accentText}`}>
                           {card.data.settled_count > 0
                             ? `${card.data.win_rate_pct.toFixed(1)}%`
@@ -315,6 +321,32 @@ export function StatsTab({ forceMock, onDataSourceChange }: StatsTabProps) {
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
+                    <div
+                      className="flex items-center bg-[#0B0E14] p-1 rounded-lg border border-[#1F2737]"
+                      role="group"
+                      aria-label="出場時機切換"
+                    >
+                      {(
+                        [
+                          { value: "release_day", label: "出關當日收盤" },
+                          { value: "last_disp_day", label: "出關前一日收盤" },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          onClick={() => setExitTiming(opt.value)}
+                          className={`px-2.5 py-1 rounded text-xs font-semibold transition-colors cursor-pointer ${
+                            exitTiming === opt.value
+                              ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"
+                              : "text-slate-400 hover:text-slate-200 border border-transparent"
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+
                     <div className="flex items-center bg-[#0B0E14] p-1 rounded-lg border border-[#1F2737]">
                       {(
                         [
@@ -385,7 +417,9 @@ export function StatsTab({ forceMock, onDataSourceChange }: StatsTabProps) {
                         <th className="py-2.5 px-3 whitespace-nowrap">訊號類型</th>
                         <th className="py-2.5 px-3 whitespace-nowrap">處置區間 (前6日)</th>
                         <th className="py-2.5 px-3 text-right whitespace-nowrap">觸發日 (買進價)</th>
-                        <th className="py-2.5 px-3 text-right whitespace-nowrap">出關日 (出場價)</th>
+                        <th className="py-2.5 px-3 text-right whitespace-nowrap">
+                          {exitTiming === "last_disp_day" ? "出場日 (出場價)" : "出關日 (出場價)"}
+                        </th>
                         <th className="py-2.5 px-3 text-right whitespace-nowrap">持有報酬率</th>
                         <th className="py-2.5 px-4 text-center whitespace-nowrap">判定結果</th>
                       </tr>

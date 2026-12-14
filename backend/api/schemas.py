@@ -262,6 +262,7 @@ class SignalBacktestTradeItem(BaseModel):
 class SignalBacktestResponse(BaseModel):
     start_date: str
     data_date: str
+    exit_timing: str = "release_day"
     earliest_sample_date: Optional[str] = None
     total_bullish_dispositions: int
     summary: SignalBacktestSummary
