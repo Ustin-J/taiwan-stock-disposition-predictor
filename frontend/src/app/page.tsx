@@ -47,6 +47,8 @@ export default function HomePage() {
   const [forceMock, setForceMock] = useState<boolean>(false);
   const [isMarketOpen, setIsMarketOpen] = useState<boolean>(false);
   const [lastPolled, setLastPolled] = useState<string>("");
+  const [refreshSignal, setRefreshSignal] = useState<number>(0);
+  const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [soundEnabled, setSoundEnabled] = useState<boolean>(true);
   const [doubleBladeStrictCount, setDoubleBladeStrictCount] = useState<number>(0);
   const soundEnabledRef = useRef<boolean>(true);
@@ -185,6 +187,12 @@ export default function HomePage() {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
+  const handleManualRefresh = useCallback(() => {
+    setRefreshSignal((s) => s + 1);
+    setIsRefreshing(true);
+    setTimeout(() => setIsRefreshing(false), 700);
+  }, []);
+
   if (authLoading) {
     return (
       <div className="min-h-screen bg-[#0B0E14] text-slate-400 flex items-center justify-center text-xs font-mono">
@@ -216,6 +224,8 @@ export default function HomePage() {
         onToggleForceMock={() => setForceMock((v) => !v)}
         isMarketOpen={isMarketOpen}
         lastPolled={lastPolled}
+        onManualRefresh={handleManualRefresh}
+        isRefreshing={isRefreshing}
         soundEnabled={soundEnabled}
         onToggleSound={handleToggleSound}
         onTestVoice={playTestVoiceChime}
@@ -239,12 +249,15 @@ export default function HomePage() {
             onMarketOpenChange={setIsMarketOpen}
             onNewAlerts={handleNewAlerts}
             onLastPolledChange={setLastPolled}
+            refreshSignal={refreshSignal}
           />
         )}
         {activeTab === "dispositions" && (
           <DispositionsTab
             forceMock={forceMock}
             onDataSourceChange={setDataSource}
+            onLastPolledChange={setLastPolled}
+            refreshSignal={refreshSignal}
           />
         )}
         {activeTab === "daily-report" && (

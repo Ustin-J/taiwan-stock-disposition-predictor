@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Flame, Search } from "lucide-react";
 import { getDispositions } from "@/lib/api";
 import { InitializingCard } from "@/components/InitializingCard";
@@ -24,11 +24,15 @@ import type {
 interface DispositionsTabProps {
   forceMock: boolean;
   onDataSourceChange: (source: DataSourceMode) => void;
+  onLastPolledChange?: (timeStr: string) => void;
+  refreshSignal?: number;
 }
 
 export function DispositionsTab({
   forceMock,
   onDataSourceChange,
+  onLastPolledChange,
+  refreshSignal,
 }: DispositionsTabProps) {
   const [market, setMarket] = useState<MarketType>("ALL");
   const [totalDaysFilter, setTotalDaysFilter] = useState<DispositionTotalDays>("ALL");
@@ -42,8 +46,11 @@ export function DispositionsTab({
   const [isInitializing, setIsInitializing] = useState(true);
   const [syncMessage, setSyncMessage] = useState<string>("");
   const [error, setError] = useState<string | null>(null);
+  const isFetchingRef = useRef(false);
 
   const fetchDispositions = useCallback(async (silent = false) => {
+    if (silent && isFetchingRef.current) return;
+    isFetchingRef.current = true;
     if (!silent) setLoading(true);
     try {
       const res = await getDispositions({
@@ -58,26 +65,59 @@ export function DispositionsTab({
       setIsInitializing(Boolean(res.data.is_initializing));
       setSyncMessage(res.data.sync_message || "");
       onDataSourceChange(res.source);
+      onLastPolledChange?.(
+        new Date().toLocaleTimeString("zh-TW", { hour12: false })
+      );
       setError(null);
     } catch (err) {
       onDataSourceChange("error");
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoading(false);
+      isFetchingRef.current = false;
+      if (!silent) setLoading(false);
     }
-  }, [market, totalDaysFilter, offenseType, sortBy, search, onDataSourceChange]);
+  }, [market, totalDaysFilter, offenseType, sortBy, search, onDataSourceChange, onLastPolledChange]);
 
   useEffect(() => {
     fetchDispositions();
   }, [fetchDispositions]);
 
+  // Accelerated 3s polling while backend cold-start initialization is in progress
   useEffect(() => {
     if (!isInitializing) return;
     const timer = setInterval(() => {
-      fetchDispositions(true);
+      if (!document.hidden) {
+        fetchDispositions(true);
+      }
     }, 3000);
     return () => clearInterval(timer);
   }, [isInitializing, fetchDispositions]);
+
+  // Stable 15s background polling + immediate refresh on tab foregrounding
+  useEffect(() => {
+    if (isInitializing) return;
+    const timer = setInterval(() => {
+      if (!document.hidden) {
+        fetchDispositions(true);
+      }
+    }, 15000);
+    const handleVisibility = () => {
+      if (!document.hidden) {
+        fetchDispositions(true);
+      }
+    };
+    document.addEventListener("visibilitychange", handleVisibility);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", handleVisibility);
+    };
+  }, [isInitializing, fetchDispositions]);
+
+  useEffect(() => {
+    if (refreshSignal && refreshSignal > 0) {
+      fetchDispositions(true);
+    }
+  }, [refreshSignal, fetchDispositions]);
 
   const prodigalCount = items.filter(
     (i) => i.is_prodigal_zone || i.cumulative_return_pct <= -10.0

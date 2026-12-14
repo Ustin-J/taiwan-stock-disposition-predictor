@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   HelpCircle,
@@ -36,6 +36,7 @@ interface PredictionsTabProps {
   onMarketOpenChange: (isOpen: boolean) => void;
   onNewAlerts: (alerts: AlertItem[]) => void;
   onLastPolledChange?: (timeStr: string) => void;
+  refreshSignal?: number;
 }
 
 export function PredictionsTab({
@@ -44,6 +45,7 @@ export function PredictionsTab({
   onMarketOpenChange,
   onNewAlerts,
   onLastPolledChange,
+  refreshSignal,
 }: PredictionsTabProps) {
   const [market, setMarket] = useState<MarketType>("ALL");
   const [ruleType, setRuleType] = useState<PredictionRuleType>("ALL");
@@ -60,6 +62,12 @@ export function PredictionsTab({
   const [isMarketOpen, setIsMarketOpen] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [lastPolled, setLastPolled] = useState<string>("");
+  const itemsRef = useRef<PredictionItem[]>([]);
+  const isFetchingRef = useRef(false);
+
+  useEffect(() => {
+    itemsRef.current = items;
+  }, [items]);
 
   const fetchPredictions = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
@@ -114,79 +122,100 @@ export function PredictionsTab({
   }, [isInitializing, fetchPredictions]);
 
   const pollRealtime = useCallback(async () => {
-    const ids = Array.from(new Set(items.map((i) => i.stock_id)));
+    if (isFetchingRef.current) return;
+    const ids = Array.from(new Set(itemsRef.current.map((i) => i.stock_id)));
     if (ids.length === 0) return;
+    isFetchingRef.current = true;
     try {
       const res = await getRealtimeQuotes({ stock_ids: ids });
       setIsMarketOpen(Boolean(res.data.is_market_open));
       onMarketOpenChange(res.data.is_market_open);
-      const polledStr = new Date(res.data.last_updated).toLocaleTimeString("zh-TW", {
+      const polledStr = new Date().toLocaleTimeString("zh-TW", {
         hour12: false,
       });
       setLastPolled(polledStr);
       onLastPolledChange?.(polledStr);
-    if (res.data.quotes.length > 0) {
-      const quoteMap = new Map(res.data.quotes.map((q) => [q.stock_id, q]));
-      setItems((prev) =>
-        prev.map((item) => {
-          const q = quoteMap.get(item.stock_id);
-          if (!q) return item;
-          const reached = q.is_tingpai_reached;
-          const distPct =
-            item.trigger_price > 0
-              ? Number(
-                  (((item.trigger_price - q.price) / q.price) * 100).toFixed(2)
-                )
-              : item.distance_to_trigger_price_pct;
-          const liveVol = q.current_volume ?? q.volume_lots;
-          const liveEstVol = q.estimated_volume ?? q.est_volume_lots;
-          const trigVol = item.trigger_volume_lots;
-          const volMet = Boolean(
-            item.volume_required &&
-              trigVol !== null &&
-              trigVol !== undefined &&
-              trigVol > 0 &&
-              Math.max(liveVol, liveEstVol) >= trigVol
-          );
-          return {
-            ...item,
-            current_price: q.price,
-            change_pct: q.change_pct,
-            volume_lots: liveVol,
-            current_volume: liveVol,
-            est_volume_lots: liveEstVol,
-            estimated_volume: liveEstVol,
-            volume_met: volMet,
-            turnover_rate:
-              q.turnover_rate !== undefined && q.turnover_rate > 0
-                ? q.turnover_rate
-                : item.turnover_rate,
-            is_tingpai_reached: reached,
-            distance_to_trigger_price_pct: distPct,
-            status_light: item.is_upcoming_disposition || reached
-              ? "RED"
-              : distPct <= 3.0
-                ? "YELLOW"
-                : "GREEN",
-          };
-        })
-      );
-    }
-    if (res.data.new_alerts && res.data.new_alerts.length > 0) {
-      onNewAlerts(res.data.new_alerts);
-    }
+      if (res.data.quotes.length > 0) {
+        const quoteMap = new Map(res.data.quotes.map((q) => [q.stock_id, q]));
+        setItems((prev) =>
+          prev.map((item) => {
+            const q = quoteMap.get(item.stock_id);
+            if (!q) return item;
+            const reached = q.is_tingpai_reached;
+            const distPct =
+              item.trigger_price > 0
+                ? Number(
+                    (((item.trigger_price - q.price) / q.price) * 100).toFixed(2)
+                  )
+                : item.distance_to_trigger_price_pct;
+            const liveVol = q.current_volume ?? q.volume_lots;
+            const liveEstVol = q.estimated_volume ?? q.est_volume_lots;
+            const trigVol = item.trigger_volume_lots;
+            const volMet = Boolean(
+              item.volume_required &&
+                trigVol !== null &&
+                trigVol !== undefined &&
+                trigVol > 0 &&
+                Math.max(liveVol, liveEstVol) >= trigVol
+            );
+            return {
+              ...item,
+              current_price: q.price,
+              change_pct: q.change_pct,
+              volume_lots: liveVol,
+              current_volume: liveVol,
+              est_volume_lots: liveEstVol,
+              estimated_volume: liveEstVol,
+              volume_met: volMet,
+              turnover_rate:
+                q.turnover_rate !== undefined && q.turnover_rate > 0
+                  ? q.turnover_rate
+                  : item.turnover_rate,
+              is_tingpai_reached: reached,
+              distance_to_trigger_price_pct: distPct,
+              status_light: item.is_upcoming_disposition || reached
+                ? "RED"
+                : distPct <= 3.0
+                  ? "YELLOW"
+                  : "GREEN",
+            };
+          })
+        );
+      }
+      if (res.data.new_alerts && res.data.new_alerts.length > 0) {
+        onNewAlerts(res.data.new_alerts);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      isFetchingRef.current = false;
     }
-  }, [items, onMarketOpenChange, onNewAlerts, onLastPolledChange]);
+  }, [onMarketOpenChange, onNewAlerts, onLastPolledChange]);
 
   useEffect(() => {
-    if (!polling) return;
+    if (!polling || isInitializing) return;
     const timer = setInterval(() => {
-      pollRealtime();
+      if (!document.hidden) {
+        pollRealtime();
+      }
     }, 15000);
-    return () => clearInterval(timer);
-  }, [polling, pollRealtime]);
+    const handleVisibility = () => {
+      if (!document.hidden) {
+        pollRealtime();
+      }
+    };
+    document.addEventListener("visibilitychange", handleVisibility);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", handleVisibility);
+    };
+  }, [polling, isInitializing, pollRealtime]);
+
+  useEffect(() => {
+    if (refreshSignal && refreshSignal > 0) {
+      pollRealtime();
+    }
+  }, [refreshSignal, pollRealtime]);
 
   return (
     <div className="space-y-4">

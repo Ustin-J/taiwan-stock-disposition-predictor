@@ -13,6 +13,7 @@ import {
   Newspaper,
   BarChart3,
   Radio,
+  RefreshCw,
   Swords,
   Volume2,
   VolumeX,
@@ -35,6 +36,8 @@ interface TopNavProps {
   onToggleForceMock: () => void;
   isMarketOpen: boolean;
   lastPolled?: string;
+  onManualRefresh?: () => void;
+  isRefreshing?: boolean;
   soundEnabled: boolean;
   onToggleSound: () => void;
   onTestVoice?: () => void;
@@ -117,6 +120,8 @@ export function TopNav({
   onToggleForceMock,
   isMarketOpen,
   lastPolled,
+  onManualRefresh,
+  isRefreshing = false,
   soundEnabled,
   onToggleSound,
   onTestVoice,
@@ -207,6 +212,17 @@ export function TopNav({
                 <span className="hidden xl:inline font-mono text-[10px] text-slate-300 border-l border-slate-700 pl-1.5 ml-0.5">
                   每 15 秒更新 · {lastPolled}
                 </span>
+              )}
+              {onManualRefresh && (
+                <button
+                  type="button"
+                  onClick={onManualRefresh}
+                  title="手動立即刷新最新報價"
+                  aria-label="手動立即刷新最新報價"
+                  className="ml-0.5 p-0.5 rounded hover:bg-slate-700/60 text-slate-300 hover:text-amber-300 transition-colors cursor-pointer"
+                >
+                  <RefreshCw className={`w-3 h-3 ${isRefreshing ? "animate-spin text-amber-400" : ""}`} />
+                </button>
               )}
             </div>
 
