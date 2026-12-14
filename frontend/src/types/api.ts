@@ -8,6 +8,8 @@ export type OffenseTypeFilter = "ALL" | "初犯" | "累犯";
 export type DispositionSortBy =
   | "cumulative_return_asc"
   | "cumulative_return_desc"
+  | "daily_change_asc"
+  | "daily_change_desc"
   | "remaining_days_asc"
   | "remaining_days_desc"
   | "volume_desc";

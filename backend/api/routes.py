@@ -379,6 +379,20 @@ def _compute_dispositions_payload(
 
     if sort_by == "cumulative_return_desc":
         items.sort(key=lambda x: x["cumulative_return_pct"], reverse=True)
+    elif sort_by == "daily_change_asc":
+        items.sort(
+            key=lambda x: (
+                x.get("daily_change_pct") is None,
+                x.get("daily_change_pct") if x.get("daily_change_pct") is not None else 0.0,
+            )
+        )
+    elif sort_by == "daily_change_desc":
+        items.sort(
+            key=lambda x: (
+                x.get("daily_change_pct") is None,
+                -(x.get("daily_change_pct") if x.get("daily_change_pct") is not None else 0.0),
+            )
+        )
     elif sort_by == "remaining_days_asc":
         items.sort(key=lambda x: x["remaining_days"])
     elif sort_by == "remaining_days_desc":

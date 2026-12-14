@@ -179,6 +179,8 @@ export function DispositionsTab({
           >
             <option value="cumulative_return_asc">排序：累計跌幅最深 (浪子回頭)</option>
             <option value="cumulative_return_desc">排序：累計漲幅最高</option>
+            <option value="daily_change_asc">排序：當日跌幅最深</option>
+            <option value="daily_change_desc">排序：當日漲幅最高</option>
             <option value="remaining_days_asc">排序：即將出關 (處置末日優先)</option>
             <option value="remaining_days_desc">排序：剛進處置 (第 1 天優先)</option>
             <option value="volume_desc">排序：成交量最大 (由大到小)</option>
