@@ -205,47 +205,58 @@ def _fetch_mis_chunk(
             exec_price = parse_number(item.get("z"))
 
             if exec_price is not None and exec_price > 0:
-                price = exec_price
+                price = float(exec_price)
+                quote_source = "mis"
                 with _CACHE_LOCK:
                     _reset_daily_valid_cache_if_needed(today_tw)
                     _LAST_VALID_INTRADAY[sid] = {
                         "price": price,
                         "volume_lots": vol_lots,
+                        "source": quote_source,
                     }
             else:
-                # z == "-": DO NOT blindly fall back to prev_close 'y'
-                # 1. Check last valid intraday executed price in memory
-                cached_valid = None
+                # z == "-": NEVER use pz (trial match), b (bid), a (ask), or h (high).
                 with _CACHE_LOCK:
                     _reset_daily_valid_cache_if_needed(today_tw)
                     cached_valid = _LAST_VALID_INTRADAY.get(sid)
 
-                if cached_valid and cached_valid.get("price"):
-                    price = float(cached_valid["price"])
-                    vol_lots = max(vol_lots, int(cached_valid.get("volume_lots") or 0))
+                cached_price = (
+                    float(cached_valid["price"])
+                    if cached_valid and cached_valid.get("price")
+                    else None
+                )
+                cached_vol = int(cached_valid.get("volume_lots") or 0) if cached_valid else 0
+
+                if cached_price is not None and vol_lots <= cached_vol:
+                    # Volume unchanged since last real trade -> keep last_real_price
+                    price = cached_price
+                    vol_lots = max(vol_lots, cached_vol)
+                    quote_source = str(cached_valid.get("source") or "mis_cache")
                 else:
-                    # 2. Try Yahoo Finance real market price (handles 2-min/5-min gap & limit-down)
+                    # No last_real_price yet OR volume increased while z == "-"
+                    # -> Fetch latest real executed price from Yahoo Finance (regularMarketPrice)
                     mkt_hint = (market_map or {}).get(sid)
                     yh = _fetch_yahoo_quote(sid, mkt_hint)
                     if yh and yh.get("price"):
                         price = float(yh["price"])
                         if vol_lots == 0 and yh.get("volume_lots"):
                             vol_lots = int(yh["volume_lots"])
+                        quote_source = "yahoo"
                         with _CACHE_LOCK:
                             _reset_daily_valid_cache_if_needed(today_tw)
                             _LAST_VALID_INTRADAY[sid] = {
                                 "price": price,
                                 "volume_lots": vol_lots,
+                                "source": quote_source,
                             }
+                    elif cached_price is not None:
+                        price = cached_price
+                        vol_lots = max(vol_lots, cached_vol)
+                        quote_source = str(cached_valid.get("source") or "mis_cache")
                     else:
-                        # 3. Pre-market / zero-trade: try best bid or best ask (limit-down has ask only), then y
-                        bid_str = str(item.get("b", "")).split("_")[0]
-                        ask_str = str(item.get("a", "")).split("_")[0]
-                        price = (
-                            parse_number(bid_str)
-                            or parse_number(ask_str)
-                            or prev_close
-                        )
+                        # Zero-trade fallback only to prev_close (never b/a/pz/h)
+                        price = prev_close
+                        quote_source = "prev_close"
 
             if price is None:
                 continue
@@ -265,7 +276,7 @@ def _fetch_mis_chunk(
                     "volume_lots": vol_lots,
                     "est_volume_lots": estimate_eod_volume(vol_lots),
                     "quote_date": q_date.isoformat(),
-                    "source": "mis",
+                    "source": quote_source,
                 }
             )
     except Exception as exc:
