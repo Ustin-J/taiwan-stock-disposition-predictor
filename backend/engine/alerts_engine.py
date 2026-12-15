@@ -15,6 +15,7 @@ from backend.engine.tingpai import evaluate_predictions, is_taiwan_market_open
 TZ_TAIPEI = timezone(timedelta(hours=8))
 
 INTRADAY_VOICE_ALERT_TYPES = {
+    "VOLUME_SPIKE",
     "SUNSET_DROP",
     "PRODIGAL_RETURN",
     "MA20_PULLBACK",
@@ -128,6 +129,8 @@ def _build_speech_text(alert: Alert) -> str:
         return f"{alert.stock_name}，{zh_code}，官方公告確定處置，關{days_zh}天"
     if alert.alert_type == "OFFICIAL_ATTENTION":
         return f"{alert.stock_name}，{zh_code}，官方列入注意股"
+    if alert.alert_type == "VOLUME_SPIKE":
+        return f"{alert.stock_name}，盤中爆量"
     if alert.alert_type == "SUNSET_DROP":
         return f"{alert.stock_name}，{zh_code}，日落西山"
     if alert.alert_type == "PRODIGAL_RETURN":

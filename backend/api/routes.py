@@ -46,6 +46,7 @@ from backend.engine.stats_engine import compute_disposition_performance
 from backend.engine.tingpai import evaluate_predictions, is_taiwan_market_open
 from backend.services.double_blade import get_double_blade_pairs, get_pair_detail
 from backend.services.stats_service import compute_signal_backtest
+from backend.services.volume_spike_monitor import volume_spike_monitor
 from backend.sync_state import get_sync_state
 
 TZ_TAIPEI = timezone(timedelta(hours=8))
@@ -222,6 +223,7 @@ def _compute_dispositions_payload(
             rt_map = {}
 
     items: list[dict[str, Any]] = []
+    spike_alerts_created = False
     quotes_by_stock: dict[str, list[DailyQuote]] = {}
     if grouped:
         cutoff_45d = today_tw - timedelta(days=45)
@@ -359,6 +361,67 @@ def _compute_dispositions_payload(
             intraday_low=eff_low,
         )
 
+        # Feed intraday volume spike monitor for disposition stocks in strategy watch zones
+        if (
+            as_of_date is None
+            and not sync_state_now["is_initializing"]
+            and rt_q is not None
+            and rt_q.get("quote_date") == today_tw.isoformat()
+            and volume_lots > 0
+            and current_price > 0
+        ):
+            spike_strategy_tags: list[str] = []
+            if cum_ret <= -10.0:
+                spike_strategy_tags.append("浪子回頭")
+            if cum_ret <= -20.0:
+                spike_strategy_tags.append("日落西山")
+            if is_ma20_pullback:
+                spike_strategy_tags.append("柳暗花明")
+            if spike_strategy_tags:
+                spike_event = volume_spike_monitor.on_quote_tick(
+                    stock_id=stock_id,
+                    stock_name=latest.stock_name,
+                    strategy_tags=spike_strategy_tags,
+                    price=current_price,
+                    change_pct=daily_change_pct,
+                    cum_volume=volume_lots,
+                    day_low=eff_low,
+                    timestamp=datetime.now(TZ_TAIPEI),
+                    market=latest.market,
+                )
+                if spike_event:
+                    db.add(
+                        Alert(
+                            stock_id=spike_event["stock_id"],
+                            stock_name=spike_event["stock_name"],
+                            market=spike_event["market"],
+                            alert_type="VOLUME_SPIKE",
+                            severity="CRITICAL",
+                            title=spike_event["title"],
+                            message=spike_event["message"],
+                            trigger_value=float(spike_event["delta_vol"]),
+                            threshold_value=round(float(spike_event["mean_vol"]) * 3.0, 2),
+                            trigger_date=today_tw,
+                            triggered_at=spike_event["triggered_at"],
+                            is_read=False,
+                            metadata_json={
+                                "event_key": spike_event["event_key"],
+                                "event_date": today_tw.isoformat(),
+                                "silent": False,
+                                "voice_enabled": True,
+                                "speech_text": spike_event["speech_text"],
+                                "spike_type": spike_event["spike_type"],
+                                "strategy_tags": spike_event["strategy_tags"],
+                                "delta_vol": spike_event["delta_vol"],
+                                "mean_vol": spike_event["mean_vol"],
+                                "ratio": spike_event["ratio"],
+                                "z_score": spike_event["z_score"],
+                                "amount_wan": spike_event["amount_wan"],
+                            },
+                        )
+                    )
+                    spike_alerts_created = True
+
         # Compute reason_tags (漲太兇 / 跌太兇 / 當沖過高 / 其他異常)
         reason_text = latest.reason or ""
         disp_reason_tags: list[str] = []
@@ -422,6 +485,12 @@ def _compute_dispositions_payload(
                 "updated_at": _taipei_now_iso(),
             }
         )
+
+    if spike_alerts_created:
+        try:
+            db.commit()
+        except Exception:
+            db.rollback()
 
     if sort_by == "cumulative_return_desc":
         items.sort(key=lambda x: x["cumulative_return_pct"], reverse=True)

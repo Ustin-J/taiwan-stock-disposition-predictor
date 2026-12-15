@@ -5,6 +5,7 @@ const SEEN_EVENTS_STORAGE_KEY = "tw_disp_seen_events_v1";
 const SEEN_RETENTION_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 
 const INTRADAY_VOICE_ALERT_TYPES = new Set<string>([
+  "VOLUME_SPIKE",
   "SUNSET_DROP",
   "PRODIGAL_RETURN",
   "MA20_PULLBACK",
@@ -213,6 +214,8 @@ export function buildAlertSpeechText(alert: AlertItem): string {
     }
     case "OFFICIAL_ATTENTION":
       return `${alert.stock_name}，${zhCode}，官方列入注意股`;
+    case "VOLUME_SPIKE":
+      return `${alert.stock_name}，盤中爆量`;
     case "SUNSET_DROP":
       return `${alert.stock_name}，${zhCode}，日落西山`;
     case "PRODIGAL_RETURN":
