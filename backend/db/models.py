@@ -159,3 +159,51 @@ class Alert(Base):
         Index("ix_alerts_is_read", "is_read"),
         Index("ix_alerts_triggered_at", "triggered_at"),
     )
+
+
+class MarketDailyKline(Base):
+    """大盤日K線歷史資料 (market_daily_kline)."""
+
+    __tablename__ = "market_daily_kline"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    trade_date: Mapped[date] = mapped_column(Date, nullable=False, unique=True)
+    open: Mapped[float] = mapped_column(Float, nullable=False)
+    high: Mapped[float] = mapped_column(Float, nullable=False)
+    low: Mapped[float] = mapped_column(Float, nullable=False)
+    close: Mapped[float] = mapped_column(Float, nullable=False)
+    volume_billion: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=now_taipei
+    )
+
+    __table_args__ = (
+        Index("ix_market_daily_kline_date", "trade_date"),
+    )
+
+
+class MarketDailyChips(Base):
+    """大盤每日籌碼資料 (market_daily_chips)."""
+
+    __tablename__ = "market_daily_chips"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    trade_date: Mapped[date] = mapped_column(Date, nullable=False, unique=True)
+    foreign: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    trust: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    dealer_self: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    dealer_hedge: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    three_inst_total: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    margin_balance: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    margin_change: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    short_balance: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    short_change: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    short_margin_ratio: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    day_trade_ratio: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=now_taipei
+    )
+
+    __table_args__ = (
+        Index("ix_market_daily_chips_date", "trade_date"),
+    )

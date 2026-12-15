@@ -15,6 +15,7 @@ import {
   Radio,
   RefreshCw,
   Swords,
+  TrendingUp,
   Volume2,
   VolumeX,
   X,
@@ -22,7 +23,7 @@ import {
 import type { AlertItem, AuthUser } from "@/types/api";
 import type { DataSourceMode } from "@/lib/api";
 
-export type ActiveTab = "predictions" | "dispositions" | "daily-report" | "stats" | "double-blade";
+export type ActiveTab = "market" | "predictions" | "dispositions" | "daily-report" | "stats" | "double-blade";
 
 interface TopNavProps {
   activeTab: ActiveTab;
@@ -48,6 +49,11 @@ interface TopNavProps {
 }
 
 const TABS: { id: ActiveTab; label: string; icon: React.ReactNode }[] = [
+  {
+    id: "market",
+    label: "大盤",
+    icon: <TrendingUp className="w-4 h-4" />,
+  },
   {
     id: "predictions",
     label: "🔥 注意預測",
@@ -185,6 +191,7 @@ export function TopNav({
                       : "text-slate-400 hover:text-slate-200 hover:bg-[#181D29] border border-transparent"
                   }`}
                 >
+                  {tab.id === "market" && tab.icon}
                   <span>{tab.label}</span>
                   {tab.id === "double-blade" && doubleBladeStrictCount > 0 && (
                     <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1.5 rounded-full bg-emerald-500 text-slate-950 text-[10px] font-bold font-mono tabular-nums shadow-sm shadow-emerald-500/40">
@@ -440,6 +447,7 @@ export function TopNav({
                 }`}
               >
                 <span className="inline-flex items-center gap-1.5">
+                  {tab.id === "market" && tab.icon}
                   <span>{tab.label}</span>
                   {tab.id === "double-blade" && doubleBladeStrictCount > 0 && (
                     <span className="inline-flex items-center justify-center min-w-[16px] h-[16px] px-1 rounded-full bg-emerald-500 text-slate-950 text-[10px] font-bold font-mono tabular-nums">

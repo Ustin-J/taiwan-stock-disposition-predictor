@@ -7,6 +7,7 @@ import { DispositionsTab } from "@/components/DispositionsTab";
 import { DoubleBladeTab } from "@/components/DoubleBladeTab";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { LoginGate } from "@/components/LoginGate";
+import { MarketTab } from "@/components/market/MarketTab";
 import { PredictionsTab } from "@/components/PredictionsTab";
 import { StatsTab } from "@/components/StatsTab";
 import { TopNav, type ActiveTab } from "@/components/TopNav";
@@ -243,6 +244,9 @@ export default function HomePage() {
           <div className="mb-4 px-4 py-3 rounded-lg bg-red-500/15 border border-red-500/40 text-red-300 text-xs font-mono">
             ⚠️ 後端 API 連線或資料抓取錯誤：{apiError}
           </div>
+        )}
+        {activeTab === "market" && (
+          <MarketTab onDataSourceChange={setDataSource} />
         )}
         {activeTab === "predictions" && (
           <PredictionsTab

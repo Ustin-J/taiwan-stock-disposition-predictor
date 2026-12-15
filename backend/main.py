@@ -14,6 +14,10 @@ from fastapi.staticfiles import StaticFiles
 
 from backend.api.auth import router as auth_router
 from backend.api.routes import public_router, router as api_router
+from backend.routers.market import (
+    internal_router as market_internal_router,
+    router as market_router,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -311,6 +315,23 @@ def _bootstrap_empty_db_in_background() -> None:
         daemon=True,
     ).start()
 
+    def _deferred_market_warmup() -> None:
+        try:
+            pytime.sleep(5.0)
+            from backend.db.database import SessionLocal
+            from backend.services.market_service import sync_market_kline_and_chips
+
+            with SessionLocal() as db:
+                sync_market_kline_and_chips(db, lookback_days=1200, chips_days=90)
+        except Exception as exc:
+            logger.debug("Deferred market kline/chips warmup skipped: %s", exc)
+
+    threading.Thread(
+        target=_deferred_market_warmup,
+        name="deferred-market-warmup",
+        daemon=True,
+    ).start()
+
     _run_phase2_backfill_if_needed()
 
     # Background 2026-08-10+ disposition & quote backfill (only if missing Aug/Sep history)
@@ -402,6 +423,8 @@ app.add_middleware(
 app.include_router(auth_router)
 app.include_router(public_router)
 app.include_router(api_router)
+app.include_router(market_router)
+app.include_router(market_internal_router)
 
 if FRONTEND_OUT_DIR.is_dir():
     app.mount(
