@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Chart, Crosshair, KLineData } from "klinecharts";
-import { ChevronDown, RefreshCw } from "lucide-react";
+import { ChevronDown, RefreshCw, X } from "lucide-react";
 import type { DataSourceMode } from "@/lib/api";
 import { getMarketKline } from "@/lib/marketApi";
 import type { MarketKlineItem } from "@/types/market";
@@ -23,31 +23,26 @@ type SubIndicatorKey =
   | "RSI";
 
 interface IndicatorOption {
-  key: SubIndicatorKey | "BORROW_SELL" | "CONCENTRATION";
+  key: SubIndicatorKey;
   label: string;
-  disabled?: boolean;
-  disabledNote?: string;
+  shortLabel: string;
 }
 
 const INDICATOR_OPTIONS: IndicatorOption[] = [
-  { key: "VOL_MA50", label: "成交量 (含50MA均量)" },
-  { key: "FOREIGN", label: "外資買賣超" },
-  { key: "TRUST", label: "投信買賣超" },
-  { key: "DEALER_SELF", label: "自營商(自行)" },
-  { key: "DEALER_HEDGE", label: "自營商(避險)" },
-  { key: "THREE_INST", label: "三大法人" },
-  { key: "MARGIN", label: "融資餘額/增減" },
-  { key: "SHORT", label: "融券餘額/增減" },
-  { key: "SHORT_MARGIN_RATIO", label: "券資比 (%)" },
-  { key: "DAY_TRADE", label: "當沖比例 (%)" },
-  { key: "KD", label: "KD (9,3,3)" },
-  { key: "MACD", label: "MACD (12,26,9)" },
-  { key: "RSI", label: "RSI (6,12,24)" },
-  { key: "BORROW_SELL", label: "借券賣", disabled: true, disabledNote: "大盤無日序列" },
-  { key: "CONCENTRATION", label: "籌碼集中", disabled: true, disabledNote: "大盤無日序列" },
+  { key: "VOL_MA50", label: "成交量 (含50MA均量)", shortLabel: "成交量" },
+  { key: "FOREIGN", label: "外資", shortLabel: "外資" },
+  { key: "TRUST", label: "投信", shortLabel: "投信" },
+  { key: "DEALER_SELF", label: "自營商", shortLabel: "自營商" },
+  { key: "DEALER_HEDGE", label: "自營商(避險)", shortLabel: "自營(避)" },
+  { key: "THREE_INST", label: "三大法人", shortLabel: "三大法人" },
+  { key: "MARGIN", label: "融資", shortLabel: "融資" },
+  { key: "SHORT", label: "融券", shortLabel: "融券" },
+  { key: "SHORT_MARGIN_RATIO", label: "券資比", shortLabel: "券資比" },
+  { key: "DAY_TRADE", label: "當沖", shortLabel: "當沖" },
+  { key: "KD", label: "KD", shortLabel: "KD" },
+  { key: "MACD", label: "MACD", shortLabel: "MACD" },
+  { key: "RSI", label: "RSI", shortLabel: "RSI" },
 ];
-
-type PresetKey = "custom" | "inst" | "tech";
 
 const MA_CONFIGS = [
   { key: "ma10", period: 10, label: "10MA", color: "#22c55e" },
@@ -71,8 +66,8 @@ function createDualScaleDraw<D extends Record<string, number | undefined>>(
     const result = indicator.result;
     if (!result || result.length === 0) return true;
     const range = chart.getVisibleRange();
-    const from = Math.max(0, range.from);
-    const to = Math.min(result.length - 1, range.to);
+    const from = Math.max(0, Math.floor(range?.from ?? Math.max(0, result.length - 120)));
+    const to = Math.min(result.length - 1, Math.ceil(range?.to ?? result.length - 1));
     if (to < from) return true;
 
     let maxAbsBar = 0;
@@ -93,14 +88,17 @@ function createDualScaleDraw<D extends Record<string, number | undefined>>(
       }
     }
 
-    const { top, height, left, width } = bounding;
-    const midY = top + height / 2;
-    const halfH = Math.max(8, height * 0.42);
+    const { height, width } = bounding;
+    const headerReserve = 24;
+    const drawTop = headerReserve;
+    const drawHeight = Math.max(20, height - headerReserve);
+    const midY = drawTop + drawHeight / 2;
+    const halfH = Math.max(8, drawHeight * 0.42);
     const barW = Math.max(2, Math.floor((chart.getBarSpace().bar || 6) * 0.68));
 
     ctx.save();
     ctx.beginPath();
-    ctx.rect(left, top, width, height);
+    ctx.rect(0, 0, width, height);
     ctx.clip();
 
     // Subtle 0-axis in vertical center
@@ -108,8 +106,8 @@ function createDualScaleDraw<D extends Record<string, number | undefined>>(
     ctx.lineWidth = 1;
     ctx.setLineDash([3, 3]);
     ctx.beginPath();
-    ctx.moveTo(left, midY);
-    ctx.lineTo(left + width, midY);
+    ctx.moveTo(0, midY);
+    ctx.lineTo(width, midY);
     ctx.stroke();
     ctx.setLineDash([]);
 
@@ -130,10 +128,10 @@ function createDualScaleDraw<D extends Record<string, number | undefined>>(
       }
     }
 
-    // Independent line mapped to 12%..88% of pane height
+    // Independent line mapped inside drawTop..drawTop+drawHeight
     if (minLine !== Infinity && maxLine !== -Infinity) {
-      const padTop = top + height * 0.12;
-      const usableH = Math.max(10, height * 0.76);
+      const padTop = drawTop + drawHeight * 0.1;
+      const usableH = Math.max(10, drawHeight * 0.8);
       const span = maxLine - minLine;
       ctx.strokeStyle = lineColor;
       ctx.lineWidth = 1.6;
@@ -461,83 +459,79 @@ function mapSubKeyToChartName(key: SubIndicatorKey): string {
   }
 }
 
-function IndicatorDropdown({
-  label,
+function IndicatorPickerModal({
+  title,
   value,
-  onChange,
+  onSelect,
+  onClose,
 }: {
-  label: string;
+  title: string;
   value: SubIndicatorKey;
-  onChange: (next: SubIndicatorKey) => void;
+  onSelect: (next: SubIndicatorKey) => void;
+  onClose: () => void;
 }) {
-  const [open, setOpen] = useState(false);
-  const ref = useRef<HTMLDivElement | null>(null);
-
   useEffect(() => {
-    if (!open) return;
-    const handleClickOutside = (e: MouseEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) {
-        setOpen(false);
-      }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
     };
-    document.addEventListener("mousedown", handleClickOutside);
-    return () => document.removeEventListener("mousedown", handleClickOutside);
-  }, [open]);
-
-  const currentLabel =
-    INDICATOR_OPTIONS.find((opt) => opt.key === value)?.label ?? value;
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
 
   return (
-    <div ref={ref} className="relative inline-block">
-      <button
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-[#181D29] border border-[#283247] text-xs text-slate-200 hover:border-amber-500/50 transition-colors cursor-pointer"
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-[1px] p-4"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-xs rounded-xl bg-[#12161F] border border-[#2A3449] shadow-2xl overflow-hidden flex flex-col max-h-[80vh]"
+        onClick={(e) => e.stopPropagation()}
       >
-        <span className="text-slate-400">{label}:</span>
-        <span className="font-medium text-amber-300">{currentLabel}</span>
-        <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
-      </button>
+        <div className="px-4 py-3 border-b border-[#1F2737] flex items-center justify-between bg-[#161B26]">
+          <span className="text-sm font-semibold text-slate-100">{title}</span>
+          <button
+            type="button"
+            onClick={onClose}
+            className="text-slate-400 hover:text-slate-200 cursor-pointer"
+            aria-label="關閉"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
 
-      {open && (
-        <div className="absolute left-0 mt-1 w-56 rounded-lg bg-[#12161F] border border-[#2A3449] shadow-2xl py-1 z-30 max-h-72 overflow-y-auto">
+        <div className="overflow-y-auto divide-y divide-[#1A202E]">
           {INDICATOR_OPTIONS.map((opt) => {
-            if (opt.disabled) {
-              return (
-                <div
-                  key={opt.key}
-                  className="px-3 py-1.5 flex items-center justify-between text-xs text-slate-500 cursor-not-allowed opacity-70"
-                  title={opt.disabledNote}
-                >
-                  <span>{opt.label}</span>
-                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#181D29] border border-[#1F2737] text-slate-500">
-                    {opt.disabledNote}
-                  </span>
-                </div>
-              );
-            }
             const isSelected = opt.key === value;
             return (
               <button
                 key={opt.key}
                 type="button"
                 onClick={() => {
-                  onChange(opt.key as SubIndicatorKey);
-                  setOpen(false);
+                  onSelect(opt.key);
+                  onClose();
                 }}
-                className={`w-full text-left px-3 py-1.5 text-xs flex items-center justify-between transition-colors cursor-pointer ${
+                className={`w-full px-4 py-2.5 text-center text-xs transition-colors cursor-pointer ${
                   isSelected
-                    ? "bg-amber-500/15 text-amber-300 font-semibold"
-                    : "text-slate-300 hover:bg-[#181D29]"
+                    ? "bg-amber-500/20 text-amber-300 font-semibold"
+                    : "text-slate-200 hover:bg-[#181D29]"
                 }`}
               >
-                <span>{opt.label}</span>
-                {isSelected && <span className="text-[10px] text-amber-400">●</span>}
+                {opt.label}
               </button>
             );
           })}
         </div>
-      )}
+
+        <div className="border-t border-[#1F2737] p-2 bg-[#161B26]">
+          <button
+            type="button"
+            onClick={onClose}
+            className="w-full py-2 rounded-lg text-xs font-medium text-slate-300 hover:bg-[#1F2737] transition-colors cursor-pointer"
+          >
+            取消
+          </button>
+        </div>
+      </div>
     </div>
   );
 }
@@ -573,7 +567,28 @@ export function MarketKlineTab({
   ]);
   const [pane1Indicator, setPane1Indicator] = useState<SubIndicatorKey>("VOL_MA50");
   const [pane2Indicator, setPane2Indicator] = useState<SubIndicatorKey>("KD");
+  const [modalTarget, setModalTarget] = useState<1 | 2 | null>(null);
   const [hoverIndex, setHoverIndex] = useState<number | null>(null);
+  const [panePositions, setPanePositions] = useState<{
+    left: number;
+    pane1Top: number;
+    pane2Top: number;
+  }>({ left: 64, pane1Top: 332, pane2Top: 448 });
+
+  const syncPanePositions = useCallback((chart: Chart | null) => {
+    if (!chart) return;
+    try {
+      const candleSize = chart.getSize("candle_pane", "root");
+      const p1Size = chart.getSize("sub_pane_1", "root");
+      const yAxisSize = chart.getSize("sub_pane_1", "yAxis") || chart.getSize("candle_pane", "yAxis");
+      const left = Math.max(52, Math.round((yAxisSize?.width ?? 60) + 8));
+      const pane1Top = Math.round((candleSize?.height ?? 325) + 4);
+      const pane2Top = Math.round((candleSize?.height ?? 325) + (p1Size?.height ?? 115) + 6);
+      setPanePositions({ left, pane1Top, pane2Top });
+    } catch {
+      // Ignore if chart is mid-dispose
+    }
+  }, []);
 
   const fetchKline = useCallback(async () => {
     setLoading(true);
@@ -905,6 +920,7 @@ export function MarketKlineTab({
       chart.setPaneOptions({ id: "sub_pane_1", order: 1, height: 115, minHeight: 80 });
       chart.setPaneOptions({ id: "sub_pane_2", order: 2, height: 115, minHeight: 80 });
       chart.getYAxes({}).forEach((ya) => ya.override({ position: "left", inside: false }));
+      syncPanePositions(chart);
 
       chart.subscribeAction("onCrosshairChange", (payload) => {
         const ch = payload as Crosshair | undefined;
@@ -915,6 +931,7 @@ export function MarketKlineTab({
         }
       });
       chart.resize();
+      requestAnimationFrame(() => syncPanePositions(chart));
     })();
 
     return () => {
@@ -958,7 +975,8 @@ export function MarketKlineTab({
     chart.setPaneOptions({ id: "sub_pane_1", order: 1, height: 115, minHeight: 80 });
     chart.setPaneOptions({ id: "sub_pane_2", order: 2, height: 115, minHeight: 80 });
     chart.getYAxes({}).forEach((ya) => ya.override({ position: "left", inside: false }));
-  }, [pane1Indicator, pane2Indicator]);
+    requestAnimationFrame(() => syncPanePositions(chart));
+  }, [pane1Indicator, pane2Indicator, syncPanePositions]);
 
   // Resize on window resize, ResizeObserver, and tab visibility
   useEffect(() => {
@@ -967,11 +985,13 @@ export function MarketKlineTab({
 
     const handleResize = () => {
       chartRef.current?.resize();
+      syncPanePositions(chartRef.current);
     };
 
     window.addEventListener("resize", handleResize);
     const ro = new ResizeObserver(() => {
       chartRef.current?.resize();
+      syncPanePositions(chartRef.current);
     });
     ro.observe(el);
 
@@ -983,7 +1003,7 @@ export function MarketKlineTab({
       window.removeEventListener("resize", handleResize);
       ro.disconnect();
     };
-  }, [active, klineDataList.length]);
+  }, [active, klineDataList.length, syncPanePositions]);
 
   const activeIdx =
     hoverIndex !== null && hoverIndex >= 0 && hoverIndex < items.length
@@ -1002,28 +1022,6 @@ export function MarketKlineTab({
   const priceColorClass =
     barDiff === 0 ? "text-slate-200" : isUp ? "text-red-500" : "text-emerald-400";
 
-  const activePreset: PresetKey | null =
-    pane1Indicator === "VOL_MA50" && pane2Indicator === "KD"
-      ? "custom"
-      : pane1Indicator === "THREE_INST" && pane2Indicator === "MARGIN"
-      ? "inst"
-      : pane1Indicator === "KD" && pane2Indicator === "MACD"
-      ? "tech"
-      : null;
-
-  const applyPreset = (preset: PresetKey) => {
-    if (preset === "custom") {
-      setPane1Indicator("VOL_MA50");
-      setPane2Indicator("KD");
-    } else if (preset === "inst") {
-      setPane1Indicator("THREE_INST");
-      setPane2Indicator("MARGIN");
-    } else {
-      setPane1Indicator("KD");
-      setPane2Indicator("MACD");
-    }
-  };
-
   const toggleMa = (idx: number) => {
     setMaVisible((prev) => {
       const next: [boolean, boolean, boolean, boolean] = [...prev];
@@ -1032,10 +1030,57 @@ export function MarketKlineTab({
     });
   };
 
+  const formatSubPaneReadout = (key: SubIndicatorKey): string => {
+    if (!activeBar) return "";
+    if (key === "VOL_MA50") {
+      const ma50v = subMetrics.vol50[activeIdx];
+      return `量 ${fmtPrice(activeBar.volume_billion)} 億   50MA ${fmtPrice(ma50v)} 億`;
+    }
+    if (key === "FOREIGN") {
+      return `外資 ${fmtPrice(activeBar.foreign)} 億   累計 ${fmtPrice(activeBar.foreign_cum)} 億`;
+    }
+    if (key === "TRUST") {
+      return `投信 ${fmtPrice(activeBar.trust)} 億   累計 ${fmtPrice(activeBar.trust_cum)} 億`;
+    }
+    if (key === "DEALER_SELF") {
+      return `自營商 ${fmtPrice(activeBar.dealer_self)} 億   累計 ${fmtPrice(activeBar.dealer_self_cum)} 億`;
+    }
+    if (key === "DEALER_HEDGE") {
+      return `避險 ${fmtPrice(activeBar.dealer_hedge)} 億   累計 ${fmtPrice(activeBar.dealer_hedge_cum)} 億`;
+    }
+    if (key === "THREE_INST") {
+      return `三大法人 ${fmtPrice(activeBar.three_inst_total)} 億   累計 ${fmtPrice(activeBar.three_inst_cum)} 億`;
+    }
+    if (key === "MARGIN") {
+      return `融資餘額 ${fmtPrice(activeBar.margin_balance)} 億   增減 ${fmtPrice(activeBar.margin_change)} 億`;
+    }
+    if (key === "SHORT") {
+      return `融券餘額 ${fmtPrice(activeBar.short_balance, 0)} 張   增減 ${fmtPrice(activeBar.short_change, 0)} 張`;
+    }
+    if (key === "SHORT_MARGIN_RATIO") {
+      return `券資比 ${fmtPrice(activeBar.short_margin_ratio)}%`;
+    }
+    if (key === "DAY_TRADE") {
+      return `當沖比 ${fmtPrice(activeBar.day_trade_ratio)}%`;
+    }
+    if (key === "KD") {
+      const kd = subMetrics.kd[activeIdx];
+      return kd ? `K(9) ${kd.k.toFixed(2)}   D(9) ${kd.d.toFixed(2)}` : "KD —";
+    }
+    if (key === "MACD") {
+      const m = subMetrics.macd[activeIdx];
+      return m ? `DIF ${m.dif.toFixed(2)}   DEA ${m.dea.toFixed(2)}   OSC ${m.bar.toFixed(2)}` : "MACD —";
+    }
+    return "RSI(6,12,24)";
+  };
+
+  const getShortLabel = (key: SubIndicatorKey): string =>
+    INDICATOR_OPTIONS.find((o) => o.key === key)?.shortLabel ?? key;
+
   return (
     <div className="rounded-lg bg-[#12161F] border border-[#1F2737] p-3 sm:p-4 space-y-2.5">
-      {/* Fixed Top OHLCV + Change Header & Presets */}
-      <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-[#1F2737]">
+      {/* Row 1: Fixed Top OHLCV + Change Header + Refresh */}
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#1F2737]">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs tabular-nums">
           <span className="font-semibold text-slate-100">加權指數日K</span>
           {activeBar ? (
@@ -1069,137 +1114,48 @@ export function MarketKlineTab({
           )}
         </div>
 
-        {/* Top-right 3 Preset Buttons */}
-        <div className="flex items-center gap-1.5">
-          {(
-            [
-              { key: "custom", label: "自訂" },
-              { key: "inst", label: "法人" },
-              { key: "tech", label: "技術指標" },
-            ] as const
-          ).map((btn) => (
-            <button
-              key={btn.key}
-              type="button"
-              onClick={() => applyPreset(btn.key)}
-              className={`px-2.5 py-1 rounded text-xs font-medium border transition-colors cursor-pointer ${
-                activePreset === btn.key
-                  ? "bg-amber-500/15 border-amber-500/50 text-amber-300"
-                  : "bg-[#181D29] border-[#1F2737] text-slate-300 hover:border-[#2E3A52]"
-              }`}
+        <button
+          type="button"
+          onClick={fetchKline}
+          title="重新載入 K 線"
+          className="p-1.5 rounded border border-[#1F2737] text-slate-400 hover:text-slate-200 hover:border-[#2E3A52] transition-colors cursor-pointer"
+        >
+          <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
+        </button>
+      </div>
+
+      {/* Row 2: 4 MA Checkboxes */}
+      <div className="flex flex-wrap items-center gap-4 text-xs">
+        {MA_CONFIGS.map((ma, idx) => {
+          const val = activeIdx >= 0 ? maSeries[ma.period]?.[activeIdx] : null;
+          return (
+            <label
+              key={ma.key}
+              className="inline-flex items-center gap-1.5 cursor-pointer select-none tabular-nums"
             >
-              {btn.label}
-            </button>
-          ))}
-          <button
-            type="button"
-            onClick={fetchKline}
-            title="重新載入 K 線"
-            className="p-1.5 rounded border border-[#1F2737] text-slate-400 hover:text-slate-200 hover:border-[#2E3A52] transition-colors cursor-pointer"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
-          </button>
-        </div>
-      </div>
-
-      {/* 4 MA Checkboxes + Sub-pane Switchers */}
-      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-        <div className="flex flex-wrap items-center gap-3">
-          {MA_CONFIGS.map((ma, idx) => {
-            const val = activeIdx >= 0 ? maSeries[ma.period]?.[activeIdx] : null;
-            return (
-              <label
-                key={ma.key}
-                className="inline-flex items-center gap-1.5 cursor-pointer select-none tabular-nums"
+              <input
+                type="checkbox"
+                checked={maVisible[idx]}
+                onChange={() => toggleMa(idx)}
+                className="rounded border-slate-600 bg-[#0B0E14] accent-amber-500 cursor-pointer"
+              />
+              <span
+                className="font-medium"
+                style={{ color: maVisible[idx] ? ma.color : "#64748B" }}
               >
-                <input
-                  type="checkbox"
-                  checked={maVisible[idx]}
-                  onChange={() => toggleMa(idx)}
-                  className="rounded border-slate-600 bg-[#0B0E14] accent-amber-500 cursor-pointer"
-                />
-                <span
-                  className="font-medium"
-                  style={{ color: maVisible[idx] ? ma.color : "#64748B" }}
-                >
-                  {ma.label}
+                {ma.label}
+              </span>
+              {maVisible[idx] && val !== null && (
+                <span className="text-slate-300 font-mono text-[11px]">
+                  {fmtPrice(val)}
                 </span>
-                {maVisible[idx] && val !== null && (
-                  <span className="text-slate-300 font-mono text-[11px]">
-                    {fmtPrice(val)}
-                  </span>
-                )}
-              </label>
-            );
-          })}
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <IndicatorDropdown
-            label="副圖1"
-            value={pane1Indicator}
-            onChange={setPane1Indicator}
-          />
-          <IndicatorDropdown
-            label="副圖2"
-            value={pane2Indicator}
-            onChange={setPane2Indicator}
-          />
-        </div>
+              )}
+            </label>
+          );
+        })}
       </div>
 
-      {/* Sub-pane Live Crosshair Readout Bar */}
-      {activeBar && (
-        <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-[11px] font-mono tabular-nums text-slate-300 bg-[#0B0E14] border border-[#1F2737] rounded px-3 py-1.5">
-          {(
-            [
-              { title: "副圖1", key: pane1Indicator },
-              { title: "副圖2", key: pane2Indicator },
-            ] as const
-          ).map((pane) => {
-            const k = pane.key;
-            let text = "";
-            if (k === "VOL_MA50") {
-              const ma50v = subMetrics.vol50[activeIdx];
-              text = `量 ${fmtPrice(activeBar.volume_billion)}億 · 50MA ${fmtPrice(ma50v)}億`;
-            } else if (k === "FOREIGN") {
-              text = `外資 ${fmtPrice(activeBar.foreign)}億 · 累計 ${fmtPrice(activeBar.foreign_cum)}億`;
-            } else if (k === "TRUST") {
-              text = `投信 ${fmtPrice(activeBar.trust)}億 · 累計 ${fmtPrice(activeBar.trust_cum)}億`;
-            } else if (k === "DEALER_SELF") {
-              text = `自營(自) ${fmtPrice(activeBar.dealer_self)}億 · 累計 ${fmtPrice(activeBar.dealer_self_cum)}億`;
-            } else if (k === "DEALER_HEDGE") {
-              text = `自營(避) ${fmtPrice(activeBar.dealer_hedge)}億 · 累計 ${fmtPrice(activeBar.dealer_hedge_cum)}億`;
-            } else if (k === "THREE_INST") {
-              text = `三大法人 ${fmtPrice(activeBar.three_inst_total)}億 · 累計 ${fmtPrice(activeBar.three_inst_cum)}億`;
-            } else if (k === "MARGIN") {
-              text = `融資餘額 ${fmtPrice(activeBar.margin_balance)}億 · 增減 ${fmtPrice(activeBar.margin_change)}億`;
-            } else if (k === "SHORT") {
-              text = `融券餘額 ${fmtPrice(activeBar.short_balance, 0)}張 · 增減 ${fmtPrice(activeBar.short_change, 0)}張`;
-            } else if (k === "SHORT_MARGIN_RATIO") {
-              text = `券資比 ${fmtPrice(activeBar.short_margin_ratio)}%`;
-            } else if (k === "DAY_TRADE") {
-              text = `當沖比 ${fmtPrice(activeBar.day_trade_ratio)}%`;
-            } else if (k === "KD") {
-              const kd = subMetrics.kd[activeIdx];
-              text = kd ? `K(9) ${kd.k.toFixed(2)} · D(9) ${kd.d.toFixed(2)}` : "KD —";
-            } else if (k === "MACD") {
-              const m = subMetrics.macd[activeIdx];
-              text = m ? `DIF ${m.dif.toFixed(2)} · DEA ${m.dea.toFixed(2)} · OSC ${m.bar.toFixed(2)}` : "MACD —";
-            } else {
-              text = "RSI(6,12,24)";
-            }
-            return (
-              <div key={pane.title} className="flex items-center gap-1.5">
-                <span className="text-amber-400 font-sans font-semibold">{pane.title}:</span>
-                <span>{text}</span>
-              </div>
-            );
-          })}
-        </div>
-      )}
-
-      {/* Chart Canvas */}
+      {/* Chart Canvas + Sub-pane Top-Left Overlay Controls */}
       {error && items.length === 0 ? (
         <div className="h-[540px] flex flex-col items-center justify-center text-sm text-rose-400 gap-2 bg-[#0B0E14] rounded border border-[#1F2737]">
           <span>{error}</span>
@@ -1217,8 +1173,59 @@ export function MarketKlineTab({
         </div>
       ) : (
         <div className="relative rounded bg-[#0B0E14] border border-[#1F2737] overflow-hidden">
-          <div ref={containerRef} className="w-full h-[560px]" />
+          <div ref={containerRef} className="w-full h-[580px]" />
+
+          {/* Sub-pane 1 top-left switcher + live value */}
+          <div
+            style={{ left: panePositions.left, top: panePositions.pane1Top }}
+            className="absolute z-20 flex items-center gap-2 pointer-events-none"
+          >
+            <button
+              type="button"
+              onClick={() => setModalTarget(1)}
+              className="pointer-events-auto inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#12161F]/90 border border-[#283247] text-[11px] font-medium text-slate-200 hover:border-amber-500/60 hover:text-amber-300 transition-colors cursor-pointer"
+            >
+              <span>{getShortLabel(pane1Indicator)}</span>
+              <ChevronDown className="w-3 h-3 text-slate-400" />
+            </button>
+            <span className="text-[11px] font-mono tabular-nums text-slate-300 bg-[#0B0E14]/75 px-1.5 py-0.5 rounded truncate max-w-[60vw]">
+              {formatSubPaneReadout(pane1Indicator)}
+            </span>
+          </div>
+
+          {/* Sub-pane 2 top-left switcher + live value */}
+          <div
+            style={{ left: panePositions.left, top: panePositions.pane2Top }}
+            className="absolute z-20 flex items-center gap-2 pointer-events-none"
+          >
+            <button
+              type="button"
+              onClick={() => setModalTarget(2)}
+              className="pointer-events-auto inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#12161F]/90 border border-[#283247] text-[11px] font-medium text-slate-200 hover:border-amber-500/60 hover:text-amber-300 transition-colors cursor-pointer"
+            >
+              <span>{getShortLabel(pane2Indicator)}</span>
+              <ChevronDown className="w-3 h-3 text-slate-400" />
+            </button>
+            <span className="text-[11px] font-mono tabular-nums text-slate-300 bg-[#0B0E14]/75 px-1.5 py-0.5 rounded truncate max-w-[60vw]">
+              {formatSubPaneReadout(pane2Indicator)}
+            </span>
+          </div>
         </div>
+      )}
+
+      {modalTarget !== null && (
+        <IndicatorPickerModal
+          title={modalTarget === 1 ? "副圖一 — 切換指標" : "副圖二 — 切換指標"}
+          value={modalTarget === 1 ? pane1Indicator : pane2Indicator}
+          onSelect={(next) => {
+            if (modalTarget === 1) {
+              setPane1Indicator(next);
+            } else {
+              setPane2Indicator(next);
+            }
+          }}
+          onClose={() => setModalTarget(null)}
+        />
       )}
     </div>
   );
