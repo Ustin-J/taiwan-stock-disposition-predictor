@@ -597,10 +597,9 @@ def evaluate_predictions(
             and d_consec > d_clause1
             and d_10d > d_clause1
             and d_30d > d_clause1
-            and not any(
-                k in official_warn
-                for k in ("五", "5", "十", "10", "三十", "30", "第三", "第四", "週轉", "成交量")
-            )
+            and streak < 4
+            and distinct_9d < 5
+            and distinct_29d < 11
         )
         volume_required = not pure_clause1_only
 
@@ -652,6 +651,18 @@ def evaluate_predictions(
             vol_condition_mode = "price_and_volume"
 
         is_unreachable = trig["trigger_price_note"] in ("跌停亦不達標", "漲停亦不達標")
+        vol_price_unreachable = bool(trig.get("vol_price_unreachable", False))
+
+        if is_upcoming:
+            trigger_scenario = "announced"
+        elif (not volume_required) or vol_price_unreachable:
+            trigger_scenario = "price_only"
+        elif vol_price_met and is_unreachable:
+            trigger_scenario = "volume_only"
+        elif not vol_price_met:
+            trigger_scenario = "price_and_volume"
+        else:
+            trigger_scenario = "price_or_volume"
 
         if is_upcoming:
             status_light = "RED"
@@ -752,6 +763,7 @@ def evaluate_predictions(
                 "vol_price_met": vol_price_met,
                 "vol_price_unreachable": bool(trig.get("vol_price_unreachable", False)),
                 "vol_condition_mode": vol_condition_mode,
+                "trigger_scenario": trigger_scenario,
                 "trigger_volume_lots": trigger_volume_lots,
                 "trigger_volume_label": trig["trigger_volume_label"],
                 "turnover_10pct_lots": trig["turnover_10pct_lots"],

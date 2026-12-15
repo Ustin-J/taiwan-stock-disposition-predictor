@@ -52,6 +52,7 @@ class PredictionItem(BaseModel):
     vol_price_met: bool = False
     vol_price_unreachable: bool = False
     vol_condition_mode: str = "price_and_volume"
+    trigger_scenario: str = "price_and_volume"
     trigger_volume_lots: Optional[int] = None
     trigger_volume_label: str = ""
     turnover_10pct_lots: Optional[int] = None

@@ -5,6 +5,12 @@ export type PredictionSortBy = "days_asc" | "distance_asc" | "streak_desc" | "ch
 export type DispositionInterval = "ALL" | "2" | "5" | "20";
 export type DispositionTotalDays = "ALL" | "5" | "7";
 export type OffenseTypeFilter = "ALL" | "初犯" | "累犯";
+export type TriggerScenario =
+  | "price_only"
+  | "volume_only"
+  | "price_and_volume"
+  | "price_or_volume"
+  | "announced";
 export type DispositionSortBy =
   | "cumulative_return_asc"
   | "cumulative_return_desc"
@@ -69,6 +75,7 @@ export interface PredictionItem {
   vol_price_met?: boolean;
   vol_price_unreachable?: boolean;
   vol_condition_mode?: "ignore_volume" | "volume_only" | "price_and_volume" | string;
+  trigger_scenario?: TriggerScenario | string;
   trigger_volume_lots: number | null;
   trigger_volume_label?: string;
   turnover_10pct_lots?: number | null;

@@ -41,6 +41,51 @@ interface PredictionsTabProps {
   refreshSignal?: number;
 }
 
+function getScenarioBadgeMeta(item: PredictionItem): {
+  label: string;
+  badgeClass: string;
+  title: string;
+} | null {
+  const scenario = item.trigger_scenario;
+  if (!scenario || scenario === "announced") return null;
+  const trigPriceStr = formatPrice(item.trigger_price);
+  const volLotsStr = isValidNumber(item.trigger_volume_lots)
+    ? `${item.trigger_volume_lots.toLocaleString()} 張`
+    : "達標量";
+  const volPriceStr = isValidNumber(item.vol_trigger_price)
+    ? formatPrice(item.vol_trigger_price)
+    : "25%門檻";
+
+  switch (scenario) {
+    case "price_only":
+      return {
+        label: "① 只看價",
+        badgeClass: "bg-sky-500/15 text-sky-300 border-sky-500/35",
+        title: `只看價：只看預測觸發價 (${item.is_bearish_trigger ? "≤" : "≥"} ${trigPriceStr})，不管成交量`,
+      };
+    case "volume_only":
+      return {
+        label: "② 只看量",
+        badgeClass: "bg-cyan-500/15 text-cyan-300 border-cyan-500/35",
+        title: `只看量：價已穩過 25% 且第一款 32% 今日難達標，只看成交量 ≥ ${volLotsStr}`,
+      };
+    case "price_and_volume":
+      return {
+        label: "③ 價＋量都要",
+        badgeClass: "bg-purple-500/15 text-purple-300 border-purple-500/35",
+        title: `價＋量都要：需現價 ≥ ${volPriceStr} 且量 ≥ ${volLotsStr} 同時達標才觸發`,
+      };
+    case "price_or_volume":
+      return {
+        label: "④ 價或量中一",
+        badgeClass: "bg-orange-500/15 text-orange-300 border-orange-500/35",
+        title: `價或量中一：價已過 25%，「觸發價 (${trigPriceStr})」或「觸發量 (${volLotsStr})」任中一邊即關`,
+      };
+    default:
+      return null;
+  }
+}
+
 export function PredictionsTab({
   forceMock,
   onDataSourceChange,
@@ -187,6 +232,19 @@ export function PredictionsTab({
                 : volPriceMet
                   ? "volume_only"
                   : "price_and_volume";
+            const volPriceUnreach = Boolean(item.vol_price_unreachable);
+            let triggerScenario = item.trigger_scenario;
+            if (item.is_upcoming_disposition) {
+              triggerScenario = "announced";
+            } else if (item.volume_required === false || volPriceUnreach) {
+              triggerScenario = "price_only";
+            } else if (volPriceMet && isUnreachable) {
+              triggerScenario = "volume_only";
+            } else if (!volPriceMet) {
+              triggerScenario = "price_and_volume";
+            } else {
+              triggerScenario = "price_or_volume";
+            }
             return {
               ...item,
               current_price: q.price,
@@ -198,6 +256,7 @@ export function PredictionsTab({
               volume_met: volMet,
               vol_price_met: volPriceMet,
               vol_condition_mode: volConditionMode,
+              trigger_scenario: triggerScenario,
               turnover_rate:
                 q.turnover_rate !== undefined && q.turnover_rate > 0
                   ? q.turnover_rate
@@ -411,39 +470,35 @@ export function PredictionsTab({
         )}
       </div>
 
-      {/* 看盤判讀口訣提醒條 */}
-      <div className="rounded-xl bg-slate-900/70 border border-amber-500/30 px-3.5 py-2.5 text-xs flex flex-col lg:flex-row lg:items-center gap-2 lg:gap-4">
-        <div className="flex items-start sm:items-center gap-2 flex-wrap">
-          <Info className="w-4 h-4 text-amber-400 shrink-0 mt-0.5 sm:mt-0" />
-          <span className="text-slate-300">只看到</span>
-          <span className="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30 font-medium whitespace-nowrap">
-            連3天第一款
-          </span>
-          <span className="text-slate-300">：</span>
-          <strong className="text-amber-300 font-semibold">
-            只看「預測觸發價」，不管量
-          </strong>
+      {/* 四大處置觸發情境速查橫幅 */}
+      <div className="rounded-xl bg-slate-900/70 border border-amber-500/30 px-3.5 py-2.5 text-xs flex flex-wrap items-center gap-x-4 gap-y-2">
+        <div className="flex items-center gap-1.5 text-amber-400 font-semibold shrink-0">
+          <Info className="w-4 h-4 shrink-0" />
+          <span>四大情境速查：</span>
         </div>
-
-        <div className="hidden lg:block w-px h-4 bg-slate-700/80 shrink-0" />
-
-        <div className="flex items-start sm:items-center gap-1.5 flex-wrap pl-6 lg:pl-0">
-          <span className="text-slate-300">看到</span>
-          <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 font-medium whitespace-nowrap">
-            連5天注意
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <span className="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/35 font-semibold whitespace-nowrap">
+            ① 只看價
           </span>
-          <span className="text-slate-500">、</span>
-          <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 font-medium whitespace-nowrap">
-            10日內6次
+          <span className="text-slate-300">純連3天第一款，只看預測觸發價、不管量</span>
+        </div>
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <span className="px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/35 font-semibold whitespace-nowrap">
+            ② 只看量
           </span>
-          <span className="text-slate-500">、</span>
-          <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 font-medium whitespace-nowrap">
-            30日內12次
+          <span className="text-slate-300">價已穩過25%，只看預測觸發量</span>
+        </div>
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <span className="px-1.5 py-0.5 rounded bg-purple-500/15 text-purple-300 border border-purple-500/35 font-semibold whitespace-nowrap">
+            ③ 價＋量都要
           </span>
-          <span className="text-slate-300">：</span>
-          <strong className="text-rose-300 font-semibold">
-            「觸發價(32%)」或「價過25%＋觸發量」任一達標即中
-          </strong>
+          <span className="text-slate-300">未過25%，需「且價≥25%」與「觸發量」同時達標</span>
+        </div>
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <span className="px-1.5 py-0.5 rounded bg-orange-500/15 text-orange-300 border border-orange-500/35 font-semibold whitespace-nowrap">
+            ④ 價或量中一
+          </span>
+          <span className="text-slate-300">價已過25%，「觸發價(32%)」或「觸發量」任中一邊即關</span>
         </div>
       </div>
 
@@ -699,13 +754,15 @@ export function PredictionsTab({
                                 : "確定進入處置"}
                             </div>
                           </div>
-                        ) : (item.vol_condition_mode === "ignore_volume" || item.volume_required === false) ? (
+                        ) : (item.trigger_scenario === "price_only" || item.vol_condition_mode === "ignore_volume" || item.volume_required === false) ? (
                           <div>
                             <div className="text-slate-400 font-medium text-xs">
                               不限成交量
                             </div>
                             <div className="text-[11px] text-slate-500 mt-0.5">
-                              連3天第一款只看價
+                              {item.vol_price_unreachable && item.volume_required !== false
+                                ? "25%難達標"
+                                : "連3天第一款只看價"}
                             </div>
                           </div>
                         ) : (
@@ -781,6 +838,17 @@ export function PredictionsTab({
                         ) : (
                           <>
                             <div className="flex items-center gap-1.5 flex-wrap">
+                              {(() => {
+                                const sc = getScenarioBadgeMeta(item);
+                                return sc ? (
+                                  <span
+                                    title={sc.title}
+                                    className={`inline-block px-1.5 py-0.5 rounded border text-[10px] font-semibold whitespace-nowrap ${sc.badgeClass}`}
+                                  >
+                                    {sc.label}
+                                  </span>
+                                ) : null;
+                              })()}
                               {item.is_official_tingpai && (
                                 <span className="inline-block px-1.5 py-0.5 rounded bg-red-500/25 text-red-300 border border-red-500/40 text-[10px] font-bold">
                                   官方聽牌
