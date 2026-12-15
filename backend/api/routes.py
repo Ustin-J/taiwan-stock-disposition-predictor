@@ -254,6 +254,14 @@ def _compute_dispositions_payload(
                 f"原 {earliest.start_date.strftime('%m/%d')}~{earliest.end_date.strftime('%m/%d')} "
                 f"延長至 {merged_end.strftime('%m/%d')}"
             )
+            disposition_periods = [
+                {
+                    "start_date": p.start_date.isoformat(),
+                    "end_date": p.end_date.isoformat(),
+                    "label": "原" if idx == 0 else "新",
+                }
+                for idx, p in enumerate(group)
+            ]
             merged_total_days = sum(
                 1
                 for i in range((merged_end - merged_start).days + 1)
@@ -262,6 +270,13 @@ def _compute_dispositions_payload(
             eff_offense = "累犯"
         else:
             extended_detail = None
+            disposition_periods = [
+                {
+                    "start_date": earliest.start_date.isoformat(),
+                    "end_date": earliest.end_date.isoformat(),
+                    "label": "",
+                }
+            ]
             merged_total_days = latest.total_days
             eff_offense = latest.offense_type
 
@@ -374,6 +389,7 @@ def _compute_dispositions_payload(
                 "reason": latest.reason,
                 "is_extended": is_extended,
                 "extended_detail": extended_detail,
+                "disposition_periods": disposition_periods,
                 "trading_flags": get_trading_flags(stock_id),
                 "updated_at": _taipei_now_iso(),
             }

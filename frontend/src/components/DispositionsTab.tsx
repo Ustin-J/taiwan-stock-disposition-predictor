@@ -381,10 +381,45 @@ export function DispositionsTab({
 
                       {/* Period */}
                       <td className="py-3 px-3 font-mono text-slate-300">
-                        <div>{item.start_date}</div>
-                        <div className="text-[11px] text-slate-500">
-                          ~ {item.end_date}
-                        </div>
+                        {item.disposition_periods && item.disposition_periods.length > 1 ? (
+                          <div className="flex flex-col gap-1">
+                            {item.disposition_periods.map((p, idx) => {
+                              const isOrig = idx === 0 || p.label === "原";
+                              return (
+                                <div
+                                  key={`${p.start_date}-${p.end_date}-${idx}`}
+                                  className="flex items-center gap-1.5 whitespace-nowrap"
+                                >
+                                  <span
+                                    className={`inline-flex items-center justify-center w-4 h-4 rounded text-[10px] font-sans font-semibold shrink-0 ${
+                                      isOrig
+                                        ? "bg-slate-700/80 text-slate-300 border border-slate-600/60"
+                                        : "bg-orange-500/20 text-orange-300 border border-orange-500/40"
+                                    }`}
+                                  >
+                                    {p.label || (isOrig ? "原" : "新")}
+                                  </span>
+                                  <span
+                                    className={`tabular-nums whitespace-nowrap ${
+                                      isOrig
+                                        ? "text-[11px] text-slate-400"
+                                        : "text-xs text-slate-100 font-semibold"
+                                    }`}
+                                  >
+                                    {p.start_date} ~ {p.end_date}
+                                  </span>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        ) : (
+                          <>
+                            <div className="tabular-nums whitespace-nowrap">{item.start_date}</div>
+                            <div className="text-[11px] text-slate-500 tabular-nums whitespace-nowrap">
+                              ~ {item.end_date}
+                            </div>
+                          </>
+                        )}
                       </td>
 
                       {/* Elapsed progress */}

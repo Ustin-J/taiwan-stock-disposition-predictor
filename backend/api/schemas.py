@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class TradingFlags(BaseModel):
@@ -72,6 +72,12 @@ class PredictionsResponse(BaseModel):
 
 
 # 2. GET /api/dispositions
+class DispositionPeriodItem(BaseModel):
+    start_date: str
+    end_date: str
+    label: str = ""
+
+
 class DispositionItem(BaseModel):
     stock_id: str
     stock_name: str
@@ -98,6 +104,7 @@ class DispositionItem(BaseModel):
     reason: str
     is_extended: bool = False
     extended_detail: Optional[str] = None
+    disposition_periods: list[DispositionPeriodItem] = Field(default_factory=list)
     trading_flags: Optional[TradingFlags] = None
     updated_at: str
 

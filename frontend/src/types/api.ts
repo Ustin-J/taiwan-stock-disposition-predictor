@@ -114,6 +114,7 @@ export interface DispositionItem {
   reason: string;
   is_extended?: boolean;
   extended_detail?: string | null;
+  disposition_periods?: { start_date: string; end_date: string; label?: string }[];
   trading_flags?: TradingFlags | null;
   updated_at: string;
 }
