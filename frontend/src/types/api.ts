@@ -65,6 +65,10 @@ export interface PredictionItem {
   is_bearish_trigger?: boolean;
   reason_tags?: string[];
   volume_required?: boolean;
+  vol_trigger_price?: number | null;
+  vol_price_met?: boolean;
+  vol_price_unreachable?: boolean;
+  vol_condition_mode?: "ignore_volume" | "volume_only" | "price_and_volume" | string;
   trigger_volume_lots: number | null;
   trigger_volume_label?: string;
   turnover_10pct_lots?: number | null;
@@ -72,6 +76,7 @@ export interface PredictionItem {
   volume_met?: boolean;
   trigger_turnover_rate: number;
   is_tingpai_reached: boolean;
+  reached_reason?: string | null;
   status_light: StatusLight;
   ma20_slope: number;
   bb_position: number;

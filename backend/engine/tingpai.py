@@ -182,6 +182,9 @@ def _calculate_trigger_price_and_volume(
             "trigger_price_note": "",
             "trigger_rule_tag": "標準漲幅",
             "is_bearish_trigger": False,
+            "vol_trigger_price": None,
+            "vol_price_met": False,
+            "vol_price_unreachable": False,
             "volume_required": volume_required,
             "trigger_volume_lots": trigger_volume_lots,
             "trigger_volume_label": trigger_volume_label,
@@ -190,6 +193,10 @@ def _calculate_trigger_price_and_volume(
             "volume_met": volume_met,
             "trigger_turnover_rate": trigger_turnover_rate,
         }
+
+    vol_trigger_price: Optional[float] = None
+    vol_price_met = False
+    vol_price_unreachable = False
 
     if len(complete_quotes) >= 6:
         p_prev = float(complete_quotes[-1].close)
@@ -204,6 +211,12 @@ def _calculate_trigger_price_and_volume(
         limit_up = p_prev * 1.10
         limit_down = p_prev * 0.90
         is_bearish = sum_5d_pct < 0
+
+        # 第三/四款（60日均量5倍 / 週轉率10%）複合門檻：6日累計漲幅需達 25% 以上
+        raw_vol_price = p_prev * (1.0 + (25.0 - sum_5d_pct) / 100.0)
+        vol_trigger_price = round(max(0.01, raw_vol_price), 2)
+        vol_price_met = bool(current_price >= vol_trigger_price)
+        vol_price_unreachable = bool(vol_trigger_price > limit_up)
 
         if not is_bearish:
             p_a = p_prev * (1.0 + (pct_a - sum_5d_pct) / 100.0)
@@ -254,6 +267,9 @@ def _calculate_trigger_price_and_volume(
         "trigger_price_note": trigger_price_note,
         "trigger_rule_tag": trigger_rule_tag,
         "is_bearish_trigger": is_bearish,
+        "vol_trigger_price": vol_trigger_price,
+        "vol_price_met": vol_price_met,
+        "vol_price_unreachable": vol_price_unreachable,
         "volume_required": volume_required,
         "trigger_volume_lots": trigger_volume_lots,
         "trigger_volume_label": trigger_volume_label,
@@ -612,12 +628,29 @@ def evaluate_predictions(
                 else current_price >= trigger_price
             )
         )
+        vol_price_met = bool(trig.get("vol_price_met", False))
         vol_reached = bool(
             volume_required
+            and vol_price_met
             and trig["volume_met"]
-            and abs(distance_pct) <= 3.0
         )
         is_tingpai_reached = bool(days_to_disposition == 1 and (price_met or vol_reached))
+        if not is_tingpai_reached:
+            reached_reason: Optional[str] = None
+        elif price_met and vol_reached:
+            reached_reason = "both"
+        elif price_met:
+            reached_reason = "price"
+        else:
+            reached_reason = "price_and_volume"
+
+        if not volume_required:
+            vol_condition_mode = "ignore_volume"
+        elif vol_price_met:
+            vol_condition_mode = "volume_only"
+        else:
+            vol_condition_mode = "price_and_volume"
+
         is_unreachable = trig["trigger_price_note"] in ("跌停亦不達標", "漲停亦不達標")
 
         if is_upcoming:
@@ -715,6 +748,10 @@ def evaluate_predictions(
                 "is_bearish_trigger": bool(trig.get("is_bearish_trigger", False)),
                 "reason_tags": reason_tags,
                 "volume_required": trig["volume_required"],
+                "vol_trigger_price": trig.get("vol_trigger_price"),
+                "vol_price_met": vol_price_met,
+                "vol_price_unreachable": bool(trig.get("vol_price_unreachable", False)),
+                "vol_condition_mode": vol_condition_mode,
                 "trigger_volume_lots": trigger_volume_lots,
                 "trigger_volume_label": trig["trigger_volume_label"],
                 "turnover_10pct_lots": trig["turnover_10pct_lots"],
@@ -722,6 +759,7 @@ def evaluate_predictions(
                 "volume_met": trig["volume_met"],
                 "trigger_turnover_rate": trigger_turnover_rate,
                 "is_tingpai_reached": is_tingpai_reached,
+                "reached_reason": reached_reason,
                 "status_light": status_light,
                 "ma20_slope": ma20_slope,
                 "bb_position": bb_position,

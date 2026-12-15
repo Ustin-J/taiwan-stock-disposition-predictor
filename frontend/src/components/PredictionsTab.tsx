@@ -177,6 +177,16 @@ export function PredictionsTab({
             const isUnreachable =
               item.trigger_price_note === "跌停亦不達標" ||
               item.trigger_price_note === "漲停亦不達標";
+            const volPriceMet =
+              item.vol_trigger_price != null && item.vol_trigger_price > 0
+                ? q.price >= item.vol_trigger_price
+                : Boolean(item.vol_price_met);
+            const volConditionMode =
+              item.volume_required === false
+                ? "ignore_volume"
+                : volPriceMet
+                  ? "volume_only"
+                  : "price_and_volume";
             return {
               ...item,
               current_price: q.price,
@@ -186,6 +196,8 @@ export function PredictionsTab({
               est_volume_lots: liveEstVol,
               estimated_volume: liveEstVol,
               volume_met: volMet,
+              vol_price_met: volPriceMet,
+              vol_condition_mode: volConditionMode,
               turnover_rate:
                 q.turnover_rate !== undefined && q.turnover_rate > 0
                   ? q.turnover_rate
@@ -430,7 +442,7 @@ export function PredictionsTab({
           </span>
           <span className="text-slate-300">：</span>
           <strong className="text-rose-300 font-semibold">
-            價跟量都要看
+            「觸發價(32%)」或「價過25%＋觸發量」任一達標即中
           </strong>
         </div>
       </div>
@@ -687,20 +699,24 @@ export function PredictionsTab({
                                 : "確定進入處置"}
                             </div>
                           </div>
-                        ) : item.volume_required === false ? (
+                        ) : (item.vol_condition_mode === "ignore_volume" || item.volume_required === false) ? (
                           <div>
                             <div className="text-slate-400 font-medium text-xs">
                               不限成交量
                             </div>
                             <div className="text-[11px] text-slate-500 mt-0.5">
-                              第一款純看價
+                              連3天第一款只看價
                             </div>
                           </div>
                         ) : (
                           <div>
                             <div
                               className={`font-semibold ${
-                                item.volume_met ? "text-red-400" : "text-slate-200"
+                                item.volume_met
+                                  ? item.vol_price_met
+                                    ? "text-red-400"
+                                    : "text-amber-300"
+                                  : "text-slate-200"
                               }`}
                             >
                               {isValidNumber(item.trigger_volume_lots)
@@ -709,8 +725,14 @@ export function PredictionsTab({
                             </div>
                             <div className="text-[11px] mt-0.5 flex items-center justify-end gap-1.5">
                               {item.volume_met ? (
-                                <span className="text-red-400 font-semibold">
-                                  量能已達標
+                                <span
+                                  className={
+                                    item.vol_price_met
+                                      ? "text-red-400 font-semibold"
+                                      : "text-amber-300 font-medium"
+                                  }
+                                >
+                                  {item.vol_price_met ? "量價已達標" : "量已達標・待價"}
                                 </span>
                               ) : (
                                 <span className="text-slate-500">
@@ -718,6 +740,21 @@ export function PredictionsTab({
                                     `門檻週轉 ${formatFixed(item.trigger_turnover_rate, 1, "%")}`}
                                 </span>
                               )}
+                            </div>
+                            <div className="text-[10px] mt-1 flex items-center justify-end">
+                              {item.vol_condition_mode === "volume_only" ? (
+                                <span className="px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 font-sans font-medium whitespace-nowrap">
+                                  價已達25%・只看量
+                                </span>
+                              ) : item.vol_price_unreachable ? (
+                                <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700 font-sans whitespace-nowrap">
+                                  漲停亦難達25%
+                                </span>
+                              ) : isValidNumber(item.vol_trigger_price) ? (
+                                <span className="text-amber-300/90 font-semibold whitespace-nowrap">
+                                  且價 ≥ {formatPrice(item.vol_trigger_price)}
+                                </span>
+                              ) : null}
                             </div>
                           </div>
                         )}

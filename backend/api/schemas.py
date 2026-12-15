@@ -48,6 +48,10 @@ class PredictionItem(BaseModel):
     is_bearish_trigger: bool = False
     reason_tags: list[str] = Field(default_factory=list)
     volume_required: bool = True
+    vol_trigger_price: Optional[float] = None
+    vol_price_met: bool = False
+    vol_price_unreachable: bool = False
+    vol_condition_mode: str = "price_and_volume"
     trigger_volume_lots: Optional[int] = None
     trigger_volume_label: str = ""
     turnover_10pct_lots: Optional[int] = None
@@ -55,6 +59,7 @@ class PredictionItem(BaseModel):
     volume_met: bool = False
     trigger_turnover_rate: float
     is_tingpai_reached: bool
+    reached_reason: Optional[str] = None
     status_light: str
     ma20_slope: Optional[float] = None
     bb_position: Optional[float] = None
