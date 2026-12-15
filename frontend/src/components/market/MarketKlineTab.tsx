@@ -94,7 +94,9 @@ function createDualScaleDraw<D extends Record<string, number | undefined>>(
     const drawHeight = Math.max(20, height - headerReserve);
     const midY = drawTop + drawHeight / 2;
     const halfH = Math.max(8, drawHeight * 0.42);
-    const barW = Math.max(2, Math.floor((chart.getBarSpace().bar || 6) * 0.68));
+    const bs = chart.getBarSpace() as unknown as number | { bar?: number };
+    const rawBarW = typeof bs === "number" ? bs : (bs?.bar ?? 6);
+    const barW = Math.max(2, Math.floor((Number.isFinite(rawBarW) ? rawBarW : 6) * 0.65));
 
     ctx.save();
     ctx.beginPath();
@@ -118,6 +120,7 @@ function createDualScaleDraw<D extends Record<string, number | undefined>>(
         const bv = row?.[barKey];
         if (typeof bv !== "number" || !Number.isFinite(bv) || bv === 0) continue;
         const x = xAxis.convertToPixel(i);
+        if (!Number.isFinite(x)) continue;
         const h = Math.max(1.5, (Math.abs(bv) / maxAbsBar) * halfH);
         ctx.fillStyle = bv >= 0 ? "rgba(239, 68, 68, 0.82)" : "rgba(34, 197, 94, 0.82)";
         if (bv >= 0) {
@@ -145,6 +148,7 @@ function createDualScaleDraw<D extends Record<string, number | undefined>>(
         }
         const x = xAxis.convertToPixel(i);
         const y = span > 0 ? padTop + ((maxLine - lv) / span) * usableH : midY;
+        if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
         if (!started) {
           ctx.moveTo(x, y);
           started = true;
@@ -154,6 +158,74 @@ function createDualScaleDraw<D extends Record<string, number | undefined>>(
       }
       ctx.stroke();
     }
+
+    ctx.restore();
+    return true;
+  };
+}
+
+function createSingleLineDraw<D extends Record<string, unknown>>(
+  lineKey: keyof D,
+  lineColor: string
+) {
+  return ({
+    ctx,
+    chart,
+    indicator,
+    bounding,
+    xAxis,
+  }: import("klinecharts").IndicatorDrawParams<D, unknown, unknown>): boolean => {
+    const result = indicator.result;
+    if (!result || result.length === 0) return true;
+    const range = chart.getVisibleRange();
+    const from = Math.max(0, Math.floor(range?.from ?? Math.max(0, result.length - 120)));
+    const to = Math.min(result.length - 1, Math.ceil(range?.to ?? result.length - 1));
+    if (to < from) return true;
+
+    let minLine = Infinity;
+    let maxLine = -Infinity;
+    for (let i = from; i <= to; i += 1) {
+      const lv = result[i]?.[lineKey];
+      if (typeof lv === "number" && Number.isFinite(lv)) {
+        if (lv < minLine) minLine = lv;
+        if (lv > maxLine) maxLine = lv;
+      }
+    }
+    if (minLine === Infinity || maxLine === -Infinity) return true;
+
+    const { height, width } = bounding;
+    const headerReserve = 24;
+    const drawTop = headerReserve;
+    const drawHeight = Math.max(20, height - headerReserve);
+    const padTop = drawTop + drawHeight * 0.1;
+    const usableH = Math.max(10, drawHeight * 0.8);
+    const midY = drawTop + drawHeight / 2;
+    const span = maxLine - minLine;
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, 0, width, height);
+    ctx.clip();
+
+    ctx.strokeStyle = lineColor;
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    let started = false;
+    for (let i = from; i <= to; i += 1) {
+      const lv = result[i]?.[lineKey];
+      // Bridge across rare single-day gaps without fragmenting the curve
+      if (typeof lv !== "number" || !Number.isFinite(lv)) continue;
+      const x = xAxis.convertToPixel(i);
+      const y = span > 0 ? padTop + ((maxLine - lv) / span) * usableH : midY;
+      if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+      if (!started) {
+        ctx.moveTo(x, y);
+        started = true;
+      } else {
+        ctx.lineTo(x, y);
+      }
+    }
+    ctx.stroke();
 
     ctx.restore();
     return true;
@@ -406,6 +478,7 @@ function ensureCustomIndicatorsRegistered(
       dataList.map((d) => ({
         ratio: typeof d.short_margin_ratio === "number" ? d.short_margin_ratio : undefined,
       })),
+    draw: createSingleLineDraw<{ ratio?: number }>("ratio", "#A855F7"),
   });
 
   registerIndicator<{ ratio?: number }>({
@@ -425,6 +498,7 @@ function ensureCustomIndicatorsRegistered(
       dataList.map((d) => ({
         ratio: typeof d.day_trade_ratio === "number" ? d.day_trade_ratio : undefined,
       })),
+    draw: createSingleLineDraw<{ ratio?: number }>("ratio", "#EC4899"),
   });
 }
 
@@ -923,12 +997,21 @@ export function MarketKlineTab({
       syncPanePositions(chart);
 
       chart.subscribeAction("onCrosshairChange", (payload) => {
-        const ch = payload as Crosshair | undefined;
-        if (ch && typeof ch.dataIndex === "number" && ch.dataIndex >= 0) {
+        const ch = payload as { x?: number; y?: number; paneId?: string; dataIndex?: number } | undefined;
+        if (ch && typeof ch.dataIndex === "number" && ch.dataIndex >= 0 && ch.dataIndex < klineDataList.length) {
           setHoverIndex(ch.dataIndex);
-        } else {
-          setHoverIndex(null);
+          return;
         }
+        if (ch && typeof ch.x === "number" && Number.isFinite(ch.x) && ch.paneId) {
+          const converted = chart.convertFromPixel([{ x: ch.x }], { paneId: ch.paneId || "candle_pane" });
+          const pt = Array.isArray(converted) ? converted[0] : converted;
+          const idx = pt && typeof pt.dataIndex === "number" ? pt.dataIndex : -1;
+          if (idx >= 0 && idx < klineDataList.length) {
+            setHoverIndex(idx);
+            return;
+          }
+        }
+        setHoverIndex(null);
       });
       chart.resize();
       requestAnimationFrame(() => syncPanePositions(chart));
@@ -1173,7 +1256,7 @@ export function MarketKlineTab({
         </div>
       ) : (
         <div className="relative rounded bg-[#0B0E14] border border-[#1F2737] overflow-hidden">
-          <div ref={containerRef} className="w-full h-[580px]" />
+          <div ref={containerRef} className="w-full h-[580px]" onMouseLeave={() => setHoverIndex(null)} />
 
           {/* Sub-pane 1 top-left switcher + live value */}
           <div

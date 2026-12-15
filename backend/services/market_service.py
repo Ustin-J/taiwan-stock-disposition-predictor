@@ -140,22 +140,51 @@ def _month_keys_between(start_dt: date, end_dt: date) -> list[str]:
     return keys
 
 
+def _get_json_with_retry(
+    url: str,
+    params: dict[str, str],
+    timeout: float = 8.0,
+    retries: int = 3,
+) -> Optional[dict[str, Any]]:
+    """GET TWSE JSON endpoint with retry/backoff for transient errors and rate limits."""
+    for attempt in range(retries):
+        try:
+            resp = requests.get(
+                url,
+                params=params,
+                headers=DEFAULT_HEADERS,
+                verify=False,
+                timeout=timeout,
+            )
+            if resp.status_code in (403, 404):
+                return None
+            if resp.status_code == 429 or resp.status_code >= 500:
+                if attempt < retries - 1:
+                    pytime.sleep(0.4 * (attempt + 1))
+                    continue
+                return None
+            resp.raise_for_status()
+            d = resp.json()
+            if d.get("stat") != "OK":
+                return None
+            return d
+        except Exception as exc:
+            if attempt < retries - 1:
+                pytime.sleep(0.4 * (attempt + 1))
+                continue
+            logger.debug("GET %s %s failed after %d attempts: %s", url, params, retries, exc)
+            return None
+    return None
+
+
 def _fetch_bfi82u_for_date(dt: date) -> dict[str, Optional[float]]:
     """Fetch TWSE BFI82U (三大法人買賣超) in 億元 for a single trading date."""
     ymd = dt.strftime("%Y%m%d")
     out: dict[str, Optional[float]] = {}
+    d = _get_json_with_retry(TWSE_BFI82U_URL, {"response": "json", "dayDate": ymd})
+    if not d:
+        return out
     try:
-        resp = requests.get(
-            TWSE_BFI82U_URL,
-            params={"response": "json", "dayDate": ymd},
-            headers=DEFAULT_HEADERS,
-            verify=False,
-            timeout=6.0,
-        )
-        resp.raise_for_status()
-        d = resp.json()
-        if d.get("stat") != "OK":
-            return out
         foreign_main = 0.0
         foreign_dealer = 0.0
         has_foreign = False
@@ -194,7 +223,7 @@ def _fetch_bfi82u_for_date(dt: date) -> dict[str, Optional[float]]:
                 2,
             )
     except Exception as exc:
-        logger.debug("BFI82U %s failed: %s", ymd, exc)
+        logger.debug("BFI82U %s parse failed: %s", ymd, exc)
     return out
 
 
@@ -202,18 +231,10 @@ def _fetch_mi_margn_for_date(dt: date) -> dict[str, Optional[float]]:
     """Fetch TWSE MI_MARGN (融資/融券餘額與增減, 券資比) for a single trading date."""
     ymd = dt.strftime("%Y%m%d")
     out: dict[str, Optional[float]] = {}
+    d = _get_json_with_retry(TWSE_MI_MARGN_URL, {"response": "json", "date": ymd})
+    if not d:
+        return out
     try:
-        resp = requests.get(
-            TWSE_MI_MARGN_URL,
-            params={"response": "json", "date": ymd},
-            headers=DEFAULT_HEADERS,
-            verify=False,
-            timeout=6.0,
-        )
-        resp.raise_for_status()
-        d = resp.json()
-        if d.get("stat") != "OK":
-            return out
         tables = d.get("tables") or []
         if not tables:
             return out
@@ -241,25 +262,17 @@ def _fetch_mi_margn_for_date(dt: date) -> dict[str, Optional[float]]:
         if short_lots_today is not None and margin_lots_today and margin_lots_today > 0:
             out["short_margin_ratio"] = round(short_lots_today / margin_lots_today * 100, 2)
     except Exception as exc:
-        logger.debug("MI_MARGN %s failed: %s", ymd, exc)
+        logger.debug("MI_MARGN %s parse failed: %s", ymd, exc)
     return out
 
 
 def _fetch_twtb4u_for_date(dt: date) -> Optional[float]:
     """Fetch TWSE TWTB4U market-wide day-trade ratio (%) for a single trading date."""
     ymd = dt.strftime("%Y%m%d")
+    d = _get_json_with_retry(TWSE_TWTB4U_URL, {"response": "json", "date": ymd})
+    if not d:
+        return None
     try:
-        resp = requests.get(
-            TWSE_TWTB4U_URL,
-            params={"response": "json", "date": ymd},
-            headers=DEFAULT_HEADERS,
-            verify=False,
-            timeout=6.0,
-        )
-        resp.raise_for_status()
-        d = resp.json()
-        if d.get("stat") != "OK":
-            return None
         tables = d.get("tables") or []
         if not tables:
             return None
@@ -273,36 +286,43 @@ def _fetch_twtb4u_for_date(dt: date) -> Optional[float]:
         vol_pct = parse_number(rows[0][1])
         return round(vol_pct, 2) if vol_pct is not None else None
     except Exception as exc:
-        logger.debug("TWTB4U %s failed: %s", ymd, exc)
+        logger.debug("TWTB4U %s parse failed: %s", ymd, exc)
         return None
 
 
-def _fetch_chips_for_date(dt: date) -> Optional[dict[str, Any]]:
-    bfi = _fetch_bfi82u_for_date(dt)
-    margn = _fetch_mi_margn_for_date(dt)
-    dt_ratio = _fetch_twtb4u_for_date(dt)
+def _fetch_chips_for_date(
+    dt: date,
+    need_bfi: bool = True,
+    need_margn: bool = True,
+    need_dt: bool = True,
+) -> Optional[dict[str, Any]]:
+    bfi = _fetch_bfi82u_for_date(dt) if need_bfi else {}
+    margn = _fetch_mi_margn_for_date(dt) if need_margn else {}
+    dt_ratio = _fetch_twtb4u_for_date(dt) if need_dt else None
     if not bfi and not margn and dt_ratio is None:
         return None
-    return {
-        "trade_date": dt,
-        "foreign": bfi.get("foreign"),
-        "trust": bfi.get("trust"),
-        "dealer_self": bfi.get("dealer_self"),
-        "dealer_hedge": bfi.get("dealer_hedge"),
-        "three_inst_total": bfi.get("three_inst_total"),
-        "margin_balance": margn.get("margin_balance"),
-        "margin_change": margn.get("margin_change"),
-        "short_balance": margn.get("short_balance"),
-        "short_change": margn.get("short_change"),
-        "short_margin_ratio": margn.get("short_margin_ratio"),
-        "day_trade_ratio": dt_ratio,
-    }
+    out: dict[str, Any] = {"trade_date": dt}
+    if bfi:
+        out["foreign"] = bfi.get("foreign")
+        out["trust"] = bfi.get("trust")
+        out["dealer_self"] = bfi.get("dealer_self")
+        out["dealer_hedge"] = bfi.get("dealer_hedge")
+        out["three_inst_total"] = bfi.get("three_inst_total")
+    if margn:
+        out["margin_balance"] = margn.get("margin_balance")
+        out["margin_change"] = margn.get("margin_change")
+        out["short_balance"] = margn.get("short_balance")
+        out["short_change"] = margn.get("short_change")
+        out["short_margin_ratio"] = margn.get("short_margin_ratio")
+    if dt_ratio is not None:
+        out["day_trade_ratio"] = dt_ratio
+    return out
 
 
 def sync_market_kline_and_chips(
     db: Session,
     lookback_days: int = 1200,
-    chips_days: int = 120,
+    chips_days: int = 140,
 ) -> dict[str, int]:
     """Incrementally sync >= 3 years of market K-lines and recent chips into SQLite."""
     with _SYNC_LOCK:
@@ -391,17 +411,30 @@ def sync_market_kline_and_chips(
             ).all()
         }
 
-        # Sync any missing dates, plus re-check latest 2 dates in case margin/day-trade arrived late
-        target_dates = [
-            d
-            for idx, d in enumerate(all_kline_dates)
-            if (d not in existing_chips) or (idx < 2 and existing_chips[d].margin_balance is None)
-        ]
+        # Sync any missing dates or partial NULL gaps, plus re-check latest 2 dates
+        target_specs: list[tuple[date, bool, bool, bool]] = []
+        for idx, d in enumerate(all_kline_dates):
+            row = existing_chips.get(d)
+            if row is None:
+                target_specs.append((d, True, True, True))
+            else:
+                need_bfi = (row.foreign is None) or (idx < 2)
+                need_margn = (
+                    (row.margin_balance is None)
+                    or (row.short_margin_ratio is None)
+                    or (idx < 2)
+                )
+                need_dt = (row.day_trade_ratio is None) or (idx < 2)
+                if need_bfi or need_margn or need_dt:
+                    target_specs.append((d, need_bfi, need_margn, need_dt))
 
         chips_upserted = 0
-        if target_dates:
-            with ThreadPoolExecutor(max_workers=6, thread_name_prefix="mkt-chips") as pool:
-                futs = {pool.submit(_fetch_chips_for_date, d): d for d in target_dates}
+        if target_specs:
+            with ThreadPoolExecutor(max_workers=2, thread_name_prefix="mkt-chips") as pool:
+                futs = {
+                    pool.submit(_fetch_chips_for_date, d, nb, nm, nd): d
+                    for d, nb, nm, nd in target_specs
+                }
                 for fut in as_completed(futs):
                     res = fut.result()
                     if not res:

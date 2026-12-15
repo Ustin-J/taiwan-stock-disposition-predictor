@@ -1,123 +1,99 @@
 "use client";
 
-import React from "react";
-import type { IndexOverviewCard, MarketOverviewResponse } from "@/types/market";
+import React, { useId } from "react";
+import { IndexOverviewCard, MarketOverviewResponse } from "@/types/market";
 
 interface MarketOverviewHeaderProps {
-  overview?: MarketOverviewResponse | null;
-  data?: MarketOverviewResponse | null;
+  overview: MarketOverviewResponse | null;
   loading?: boolean;
 }
 
-function getColorClasses(val: number) {
-  if (val > 0) {
+function getDirectionalStyle(change: number | null | undefined) {
+  if (change == null || change === 0) {
     return {
-      text: "text-red-500",
-      stroke: "#EF4444",
-      fill: "rgba(239, 68, 68, 0.16)",
-      badgeBg: "bg-red-500/10 border-red-500/25 text-red-400",
+      text: "text-slate-200",
+      subText: "text-slate-400",
+      stroke: "#94a3b8",
+      gradStart: "rgba(148, 163, 184, 0.28)",
+      cardBg: "bg-gradient-to-br from-[#161a23] to-[#11141b]",
     };
   }
-  if (val < 0) {
+  if (change > 0) {
     return {
-      text: "text-emerald-400",
-      stroke: "#10B981",
-      fill: "rgba(16, 185, 129, 0.16)",
-      badgeBg: "bg-emerald-500/10 border-emerald-500/25 text-emerald-400",
+      text: "text-[#ef4444]",
+      subText: "text-[#f87171]",
+      stroke: "#ef4444",
+      gradStart: "rgba(239, 68, 68, 0.30)",
+      cardBg: "bg-gradient-to-br from-[#231114] to-[#151112]",
     };
   }
   return {
-    text: "text-slate-300",
-    stroke: "#94A3B8",
-    fill: "rgba(148, 163, 184, 0.12)",
-    badgeBg: "bg-slate-700/30 border-slate-600/30 text-slate-300",
+    text: "text-[#22c55e]",
+    subText: "text-[#4ade80]",
+    stroke: "#22c55e",
+    gradStart: "rgba(34, 197, 94, 0.30)",
+    cardBg: "bg-gradient-to-br from-[#0e1e17] to-[#111513]",
   };
 }
 
-function formatIndexNumber(val: number | null | undefined, digits = 2): string {
-  if (typeof val !== "number" || !Number.isFinite(val)) return "—";
-  return val.toLocaleString("en-US", {
-    minimumFractionDigits: digits,
-    maximumFractionDigits: digits,
-  });
-}
-
 function MiniSparkline({
-  values,
-  prevClose,
+  points,
   stroke,
-  fill,
-  id,
+  gradStart,
 }: {
-  values: number[];
-  prevClose: number;
+  points: number[];
   stroke: string;
-  fill: string;
-  id: string;
+  gradStart: string;
 }) {
-  const width = 128;
-  const height = 42;
-  const padY = 4;
+  const gradId = useId();
+  const width = 104;
+  const height = 40;
+  const padY = 3;
 
-  const validValues = values.filter((v) => typeof v === "number" && Number.isFinite(v));
-  if (validValues.length < 2) {
+  if (!points || points.length < 2) {
     return (
-      <div className="w-32 h-[42px] flex items-center justify-center text-[11px] text-slate-600 border border-dashed border-[#1F2737] rounded">
-        暫無走勢
+      <div className="w-[104px] h-[40px] flex items-center justify-center text-[10px] text-slate-600">
+        —
       </div>
     );
   }
 
-  const allPoints = Number.isFinite(prevClose) && prevClose > 0 ? [...validValues, prevClose] : validValues;
-  const minVal = Math.min(...allPoints);
-  const maxVal = Math.max(...allPoints);
-  const span = maxVal - minVal || 1;
+  const min = Math.min(...points);
+  const max = Math.max(...points);
+  const span = max - min || 1;
 
-  const toY = (v: number) =>
-    height - padY - ((v - minVal) / span) * (height - padY * 2);
-
-  const coords = validValues.map((v, i) => {
-    const x = (i / (validValues.length - 1)) * width;
-    const y = toY(v);
+  const coords = points.map((val, idx) => {
+    const x = (idx / (points.length - 1)) * width;
+    const y = padY + (1 - (val - min) / span) * (height - padY * 2);
     return { x, y };
   });
 
   const linePath = coords
-    .map((pt, idx) => `${idx === 0 ? "M" : "L"}${pt.x.toFixed(1)},${pt.y.toFixed(1)}`)
+    .map((p, i) => `${i === 0 ? "M" : "L"}${p.x.toFixed(1)},${p.y.toFixed(1)}`)
     .join(" ");
 
   const areaPath = `${linePath} L${width},${height} L0,${height} Z`;
-  const prevY = Number.isFinite(prevClose) && prevClose > 0 ? toY(prevClose) : null;
 
   return (
     <svg
+      width={width}
+      height={height}
       viewBox={`0 0 ${width} ${height}`}
-      className="w-28 sm:w-32 h-[42px] shrink-0 overflow-visible"
+      className="overflow-visible shrink-0"
       aria-hidden="true"
     >
       <defs>
-        <linearGradient id={`spark-grad-${id}`} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor={fill} stopOpacity={1} />
-          <stop offset="100%" stopColor={fill} stopOpacity={0} />
+        <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor={gradStart} />
+          <stop offset="100%" stopColor="rgba(0,0,0,0)" />
         </linearGradient>
       </defs>
-      {prevY !== null && (
-        <line
-          x1={0}
-          y1={prevY}
-          x2={width}
-          y2={prevY}
-          stroke="#475569"
-          strokeWidth={1}
-          strokeDasharray="2 2"
-        />
-      )}
-      <path d={areaPath} fill={`url(#spark-grad-${id})`} />
+      <path d={areaPath} fill={`url(#${gradId})`} />
       <path
         d={linePath}
         fill="none"
         stroke={stroke}
-        strokeWidth={1.6}
+        strokeWidth="1.5"
         strokeLinecap="round"
         strokeLinejoin="round"
       />
@@ -127,114 +103,92 @@ function MiniSparkline({
 
 function IndexMiniCard({
   card,
-  id,
-  subtitle,
+  fallbackName,
+  decimals,
 }: {
-  card: IndexOverviewCard | null;
-  id: string;
-  subtitle: string;
+  card: IndexOverviewCard | null | undefined;
+  fallbackName: string;
+  decimals: number;
 }) {
-  if (!card) {
-    return (
-      <div className="rounded-lg bg-[#12161F] border border-[#1F2737] px-4 py-3 animate-pulse">
-        <div className="h-4 w-24 bg-[#1F2737] rounded mb-2" />
-        <div className="h-7 w-36 bg-[#1F2737] rounded" />
-      </div>
-    );
-  }
+  const style = getDirectionalStyle(card?.change);
+  const priceText =
+    card?.price != null
+      ? card.price.toLocaleString("en-US", {
+          minimumFractionDigits: decimals,
+          maximumFractionDigits: decimals,
+        })
+      : "—";
 
-  const colors = getColorClasses(card.change);
-  const sign = card.change > 0 ? "+" : "";
-  const pctSign = card.change_pct > 0 ? "+" : "";
+  const changeText =
+    card?.change != null
+      ? `${card.change > 0 ? "+" : ""}${card.change.toFixed(2)}`
+      : "—";
+  const pctText =
+    card?.change_pct != null
+      ? `${card.change_pct > 0 ? "+" : ""}${card.change_pct.toFixed(2)}%`
+      : "—";
 
   return (
-    <div className="rounded-lg bg-[#12161F] border border-[#1F2737] px-4 py-3 flex items-center justify-between gap-4 hover:border-[#2C374E] transition-colors">
+    <div
+      className={`w-full sm:w-[315px] rounded-xl border border-white/[0.06] ${style.cardBg} px-4 py-3 flex items-center justify-between gap-3`}
+    >
       <div className="min-w-0">
-        <div className="flex items-center gap-2 mb-1">
-          <span className="text-xs font-medium text-slate-200 tracking-wide">
-            {card.name}
-          </span>
-          <span className="text-[10px] font-mono text-slate-500">{subtitle}</span>
+        <div className="text-[12px] font-medium text-slate-300 mb-1 truncate">
+          {card?.name || fallbackName}
         </div>
-        <div className="flex items-baseline gap-2.5 flex-wrap tabular-nums">
-          <span className={`text-xl sm:text-2xl font-bold tracking-tight ${colors.text}`}>
-            {formatIndexNumber(card.price)}
+        <div className="flex items-baseline gap-2 flex-wrap tabular-nums">
+          <span className={`text-[21px] font-bold leading-none tracking-tight ${style.text}`}>
+            {priceText}
           </span>
-          <div className={`flex items-center gap-1.5 text-xs font-semibold ${colors.text}`}>
-            <span>
-              {card.change > 0 ? "▲" : card.change < 0 ? "▼" : ""}
-              {sign}
-              {formatIndexNumber(card.change)}
-            </span>
-            <span className={`px-1.5 py-0.5 rounded border text-[11px] ${colors.badgeBg}`}>
-              {pctSign}
-              {card.change_pct.toFixed(2)}%
-            </span>
-          </div>
-        </div>
-        <div className="mt-1 text-[11px] text-slate-500 tabular-nums">
-          昨收 {formatIndexNumber(card.prev_close)}
+          <span className={`text-[12px] font-medium leading-none ${style.subText}`}>
+            {changeText}
+          </span>
+          <span className={`text-[12px] font-medium leading-none ${style.subText}`}>
+            {pctText}
+          </span>
         </div>
       </div>
 
       <MiniSparkline
-        id={id}
-        values={card.sparkline ?? []}
-        prevClose={card.prev_close}
-        stroke={colors.stroke}
-        fill={colors.fill}
+        points={card?.sparkline ?? []}
+        stroke={style.stroke}
+        gradStart={style.gradStart}
       />
     </div>
   );
 }
 
-export function MarketOverviewHeader({ overview, data, loading }: MarketOverviewHeaderProps) {
-  const resolvedData = overview ?? data ?? null;
-  return (
-    <div className="space-y-2">
-      <div className="flex items-center justify-between text-xs text-slate-400 px-0.5">
-        <div className="flex items-center gap-2">
-          <span className="font-medium text-slate-300">大盤即時概況</span>
-          {resolvedData?.data_date && (
-            <span className="font-mono text-slate-500">{resolvedData.data_date}</span>
-          )}
-          {resolvedData && (
-            <span
-              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium border ${
-                resolvedData.is_market_open
-                  ? "bg-red-500/10 border-red-500/30 text-red-400"
-                  : "bg-slate-800/80 border-slate-700 text-slate-400"
-              }`}
-            >
-              <span
-                className={`w-1.5 h-1.5 rounded-full ${
-                  resolvedData.is_market_open ? "bg-red-500 animate-pulse" : "bg-slate-500"
-                }`}
-              />
-              {resolvedData.is_market_open ? "盤中交易" : "已收盤"}
-            </span>
-          )}
-        </div>
-        {resolvedData?.last_updated && (
-          <span className="font-mono text-[11px] text-slate-500 tabular-nums">
-            更新 {resolvedData.last_updated}
-            {loading ? " · 同步中" : ""}
-          </span>
-        )}
+export function MarketOverviewHeader({
+  overview,
+  loading,
+}: MarketOverviewHeaderProps) {
+  if (!overview && loading) {
+    return (
+      <div className="flex flex-wrap gap-3">
+        {[0, 1].map((i) => (
+          <div
+            key={i}
+            className="w-full sm:w-[315px] h-[68px] rounded-xl border border-white/[0.06] bg-[#12161F] animate-pulse"
+          />
+        ))}
       </div>
+    );
+  }
 
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-        <IndexMiniCard
-          card={resolvedData?.taiex ?? null}
-          id="taiex"
-          subtitle="TAIEX"
-        />
-        <IndexMiniCard
-          card={resolvedData?.txf ?? null}
-          id="txf"
-          subtitle="TXF"
-        />
-      </div>
+  return (
+    <div className="flex flex-wrap gap-3">
+      <IndexMiniCard
+        card={overview?.taiex}
+        fallbackName="加權指數"
+        decimals={2}
+      />
+      <IndexMiniCard
+        card={overview?.txf}
+        fallbackName="台指近月"
+        decimals={0}
+      />
     </div>
   );
 }
+
+export default MarketOverviewHeader;

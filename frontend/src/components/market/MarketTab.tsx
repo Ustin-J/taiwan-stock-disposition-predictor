@@ -66,8 +66,8 @@ export function MarketTab({ onDataSourceChange }: MarketTabProps) {
       )}
 
       {/* Sub-tabs */}
-      <div className="flex items-center justify-between gap-3 flex-wrap">
-        <div className="inline-flex items-center gap-1 bg-[#12161F] p-1 rounded-lg border border-[#1F2737]">
+      <div className="flex items-center justify-between gap-3 border-b border-white/10">
+        <div className="flex items-center gap-6">
           {SUB_TABS.map((tab) => {
             const isActive = subTab === tab.id;
             return (
@@ -75,10 +75,10 @@ export function MarketTab({ onDataSourceChange }: MarketTabProps) {
                 key={tab.id}
                 type="button"
                 onClick={() => setSubTab(tab.id)}
-                className={`px-3.5 py-1.5 rounded-md text-xs font-medium transition-all cursor-pointer ${
+                className={`pb-2.5 text-sm font-medium transition-colors cursor-pointer -mb-px ${
                   isActive
-                    ? "bg-amber-500/20 text-amber-400 border border-amber-500/40 shadow-sm"
-                    : "text-slate-400 hover:text-slate-200 hover:bg-[#181D29] border border-transparent"
+                    ? "text-amber-300 border-b-2 border-amber-400"
+                    : "text-slate-400 hover:text-slate-200 border-b-2 border-transparent"
                 }`}
               >
                 {tab.label}
@@ -87,12 +87,27 @@ export function MarketTab({ onDataSourceChange }: MarketTabProps) {
           })}
         </div>
 
-        {overview?.last_updated && (
-          <div className="text-[11px] font-mono tabular-nums text-slate-500">
-            {overview.data_date ? `${overview.data_date} · ` : ""}
-            最後更新 {overview.last_updated}
-          </div>
-        )}
+        {(() => {
+          const raw = overview?.last_updated;
+          if (!raw) return null;
+          let clean = "";
+          const d = new Date(raw);
+          if (!Number.isNaN(d.getTime())) {
+            const mm = String(d.getMonth() + 1).padStart(2, "0");
+            const dd = String(d.getDate()).padStart(2, "0");
+            const hh = String(d.getHours()).padStart(2, "0");
+            const mi = String(d.getMinutes()).padStart(2, "0");
+            clean = `${mm}/${dd} ${hh}:${mi} 更新`;
+          } else {
+            const m = raw.match(/(\d{2})-(\d{2})[T ](\d{2}:\d{2})/);
+            if (m) clean = `${m[1]}/${m[2]} ${m[3]} 更新`;
+          }
+          return clean ? (
+            <div className="pb-2 text-[11px] font-mono tabular-nums text-slate-500">
+              {clean}
+            </div>
+          ) : null;
+        })()}
       </div>
 
       {/* Active Sub-tab Content */}
