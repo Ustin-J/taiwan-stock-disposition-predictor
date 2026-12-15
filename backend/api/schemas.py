@@ -63,6 +63,8 @@ class PredictionItem(BaseModel):
 class PredictionsResponse(BaseModel):
     data_date: str
     is_market_open: bool
+    is_live_quote: bool = True
+    live_quote_count: int = 0
     total: int
     items: list[PredictionItem]
     is_initializing: bool = False
@@ -322,6 +324,8 @@ class RealtimeQuoteItem(BaseModel):
 
 class RealtimeQuotesResponse(BaseModel):
     is_market_open: bool
+    is_live_quote: bool = True
+    live_quote_count: int = 0
     last_updated: str
     quotes: list[RealtimeQuoteItem]
     new_alerts: list[AlertItem]

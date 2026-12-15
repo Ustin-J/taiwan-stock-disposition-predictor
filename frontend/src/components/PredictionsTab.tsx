@@ -34,6 +34,7 @@ interface PredictionsTabProps {
   forceMock: boolean;
   onDataSourceChange: (source: DataSourceMode) => void;
   onMarketOpenChange: (isOpen: boolean) => void;
+  onLiveQuoteChange?: (isLive: boolean) => void;
   onNewAlerts: (alerts: AlertItem[]) => void;
   onLastPolledChange?: (timeStr: string) => void;
   refreshSignal?: number;
@@ -43,6 +44,7 @@ export function PredictionsTab({
   forceMock,
   onDataSourceChange,
   onMarketOpenChange,
+  onLiveQuoteChange,
   onNewAlerts,
   onLastPolledChange,
   refreshSignal,
@@ -60,6 +62,7 @@ export function PredictionsTab({
   const [error, setError] = useState<string | null>(null);
   const [polling, setPolling] = useState(true);
   const [isMarketOpen, setIsMarketOpen] = useState(false);
+  const [isLiveQuote, setIsLiveQuote] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [lastPolled, setLastPolled] = useState<string>("");
   const itemsRef = useRef<PredictionItem[]>([]);
@@ -86,9 +89,14 @@ export function PredictionsTab({
       setIsMarketOpen(Boolean(res.data.is_market_open));
       onDataSourceChange(res.source);
       onMarketOpenChange(res.data.is_market_open);
-      const nowStr = new Date().toLocaleTimeString("zh-TW", { hour12: false });
-      setLastPolled(nowStr);
-      onLastPolledChange?.(nowStr);
+      const live = res.data.is_live_quote ?? true;
+      setIsLiveQuote(live);
+      onLiveQuoteChange?.(live);
+      if (live || !res.data.is_market_open) {
+        const nowStr = new Date().toLocaleTimeString("zh-TW", { hour12: false });
+        setLastPolled(nowStr);
+        onLastPolledChange?.(nowStr);
+      }
       setError(null);
     } catch (err) {
       onDataSourceChange("error");
@@ -96,7 +104,7 @@ export function PredictionsTab({
     } finally {
       setLoading(false);
     }
-  }, [market, ruleType, sortBy, showAll, search, onDataSourceChange, onMarketOpenChange, onLastPolledChange]);
+  }, [market, ruleType, sortBy, showAll, search, onDataSourceChange, onMarketOpenChange, onLiveQuoteChange, onLastPolledChange]);
 
   const handleManualRefresh = useCallback(async () => {
     setRefreshing(true);
@@ -130,11 +138,18 @@ export function PredictionsTab({
       const res = await getRealtimeQuotes({ stock_ids: ids });
       setIsMarketOpen(Boolean(res.data.is_market_open));
       onMarketOpenChange(res.data.is_market_open);
-      const polledStr = new Date().toLocaleTimeString("zh-TW", {
-        hour12: false,
-      });
-      setLastPolled(polledStr);
-      onLastPolledChange?.(polledStr);
+      const live =
+        (res.data.is_live_quote ?? true) &&
+        (!res.data.is_market_open || res.data.quotes.length > 0);
+      setIsLiveQuote(live);
+      onLiveQuoteChange?.(live);
+      if (live || !res.data.is_market_open) {
+        const polledStr = new Date().toLocaleTimeString("zh-TW", {
+          hour12: false,
+        });
+        setLastPolled(polledStr);
+        onLastPolledChange?.(polledStr);
+      }
       if (res.data.quotes.length > 0) {
         const quoteMap = new Map(res.data.quotes.map((q) => [q.stock_id, q]));
         setItems((prev) =>
@@ -190,7 +205,7 @@ export function PredictionsTab({
     } finally {
       isFetchingRef.current = false;
     }
-  }, [onMarketOpenChange, onNewAlerts, onLastPolledChange]);
+  }, [onMarketOpenChange, onLiveQuoteChange, onNewAlerts, onLastPolledChange]);
 
   useEffect(() => {
     if (!polling || isInitializing) return;
@@ -222,6 +237,14 @@ export function PredictionsTab({
       {error && (
         <div className="px-4 py-3 rounded-lg bg-red-500/15 border border-red-500/40 text-red-300 text-xs font-mono">
           ⚠️ 注意預測載入失敗：{error}
+        </div>
+      )}
+      {isMarketOpen && !isLiveQuote && !isInitializing && (
+        <div className="px-4 py-2.5 rounded-lg bg-amber-500/15 border border-amber-500/40 text-amber-300 text-xs flex items-center gap-2">
+          <AlertTriangle className="w-4 h-4 shrink-0 text-amber-400" />
+          <span>
+            即時報價異常（證交所 MIS 與備援來源暫無今日即時成交資料），目前暫時顯示為昨日收盤資料，請勿依此誤判盤中達標燈號。
+          </span>
         </div>
       )}
       {/* Control Bar */}

@@ -127,6 +127,8 @@ def get_predictions(
         return {
             "data_date": datetime.now(TZ_TAIPEI).date().isoformat(),
             "is_market_open": is_taiwan_market_open(),
+            "is_live_quote": True,
+            "live_quote_count": 0,
             "total": 0,
             "items": [],
             "is_initializing": True,
@@ -766,8 +768,11 @@ def _build_realtime_payload(db: Session, stock_ids_param: Optional[str]) -> dict
 
     new_alerts = evaluate_all_alerts(db, realtime_overrides=rt_map)
 
+    market_open_now = is_taiwan_market_open()
     return {
-        "is_market_open": is_taiwan_market_open(),
+        "is_market_open": market_open_now,
+        "is_live_quote": (len(quotes_list) > 0) if market_open_now else True,
+        "live_quote_count": len(quotes_list),
         "last_updated": _taipei_now_iso(),
         "quotes": quotes_list,
         "new_alerts": new_alerts,

@@ -35,6 +35,7 @@ interface TopNavProps {
   forceMock: boolean;
   onToggleForceMock: () => void;
   isMarketOpen: boolean;
+  isLiveQuote?: boolean;
   lastPolled?: string;
   onManualRefresh?: () => void;
   isRefreshing?: boolean;
@@ -119,6 +120,7 @@ export function TopNav({
   forceMock,
   onToggleForceMock,
   isMarketOpen,
+  isLiveQuote = true,
   lastPolled,
   onManualRefresh,
   isRefreshing = false,
@@ -199,19 +201,33 @@ export function TopNav({
             {/* Market Open Pill */}
             <div
               className={`hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium border ${
-                isMarketOpen
-                  ? "bg-red-500/10 text-red-400 border-red-500/30"
-                  : "bg-slate-800/70 text-slate-400 border-slate-700"
+                isMarketOpen && !isLiveQuote
+                  ? "bg-amber-500/15 text-amber-300 border-amber-500/40"
+                  : isMarketOpen
+                    ? "bg-red-500/10 text-red-400 border-red-500/30"
+                    : "bg-slate-800/70 text-slate-400 border-slate-700"
               }`}
             >
               <Radio
-                className={`w-3 h-3 ${isMarketOpen ? "animate-pulse text-red-400" : "text-slate-500"}`}
+                className={`w-3 h-3 ${
+                  isMarketOpen && !isLiveQuote
+                    ? "text-amber-400"
+                    : isMarketOpen
+                      ? "animate-pulse text-red-400"
+                      : "text-slate-500"
+                }`}
               />
               <span>{isMarketOpen ? "盤中交易" : "已收盤"}</span>
-              {lastPolled && (
-                <span className="hidden xl:inline font-mono text-[10px] text-slate-300 border-l border-slate-700 pl-1.5 ml-0.5">
-                  每 15 秒更新 · {lastPolled}
+              {isMarketOpen && !isLiveQuote ? (
+                <span className="hidden xl:inline font-mono text-[10px] text-amber-300 border-l border-amber-500/40 pl-1.5 ml-0.5">
+                  即時報價異常（目前為昨日收盤）
                 </span>
+              ) : (
+                lastPolled && (
+                  <span className="hidden xl:inline font-mono text-[10px] text-slate-300 border-l border-slate-700 pl-1.5 ml-0.5">
+                    每 15 秒更新 · {lastPolled}
+                  </span>
+                )
               )}
               {onManualRefresh && (
                 <button

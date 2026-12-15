@@ -46,6 +46,7 @@ export default function HomePage() {
   const [apiError, setApiError] = useState<string | null>(null);
   const [forceMock, setForceMock] = useState<boolean>(false);
   const [isMarketOpen, setIsMarketOpen] = useState<boolean>(false);
+  const [isLiveQuote, setIsLiveQuote] = useState<boolean>(true);
   const [lastPolled, setLastPolled] = useState<string>("");
   const [refreshSignal, setRefreshSignal] = useState<number>(0);
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
@@ -223,6 +224,7 @@ export default function HomePage() {
         forceMock={forceMock}
         onToggleForceMock={() => setForceMock((v) => !v)}
         isMarketOpen={isMarketOpen}
+        isLiveQuote={isLiveQuote}
         lastPolled={lastPolled}
         onManualRefresh={handleManualRefresh}
         isRefreshing={isRefreshing}
@@ -247,6 +249,7 @@ export default function HomePage() {
             forceMock={forceMock}
             onDataSourceChange={setDataSource}
             onMarketOpenChange={setIsMarketOpen}
+            onLiveQuoteChange={setIsLiveQuote}
             onNewAlerts={handleNewAlerts}
             onLastPolledChange={setLastPolled}
             refreshSignal={refreshSignal}

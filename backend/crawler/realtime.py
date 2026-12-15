@@ -139,11 +139,14 @@ def _fetch_yahoo_quote(
                 else 0.0
             )
             market_ts = meta.get("regularMarketTime")
+            today_tw = datetime.now(TAIPEI_TZ).date()
             q_date = (
                 datetime.fromtimestamp(int(market_ts), tz=TAIPEI_TZ).date()
                 if market_ts
-                else datetime.now(TAIPEI_TZ).date()
+                else today_tw
             )
+            if is_tw_market_open() and q_date != today_tw:
+                continue
             return {
                 "stock_id": stock_id,
                 "price": round(price, 2),
@@ -187,18 +190,31 @@ def _fetch_mis_chunk(
     today_tw = datetime.now(TAIPEI_TZ).date()
 
     try:
-        resp = requests.get(
-            TWSE_MIS_URL,
-            params={"ex_ch": ex_ch, "json": "1", "delay": "0"},
-            headers={**DEFAULT_HEADERS, "Referer": "https://mis.twse.com.tw/stock/index.jsp"},
-            verify=False,
-            timeout=timeout,
-        )
-        resp.raise_for_status()
-        payload = resp.json()
+        resp = None
+        for attempt in range(2):
+            try:
+                resp = requests.get(
+                    TWSE_MIS_URL,
+                    params={"ex_ch": ex_ch, "json": "1", "delay": "0"},
+                    headers={**DEFAULT_HEADERS, "Referer": "https://mis.twse.com.tw/stock/index.jsp"},
+                    verify=False,
+                    timeout=timeout,
+                )
+                resp.raise_for_status()
+                payload = resp.json()
+                break
+            except Exception as req_exc:
+                if attempt == 1:
+                    raise req_exc
+                pytime.sleep(0.3)
+
         for item in payload.get("msgArray", []):
             sid = str(item.get("c", "")).strip()
             if not sid:
+                continue
+            raw_d = parse_roc_or_iso_date(item.get("d"))
+            if is_tw_market_open() and raw_d is not None and raw_d != today_tw:
+                logger.debug("Skipping stale MIS quote for %s: d=%s != %s", sid, raw_d, today_tw)
                 continue
             prev_close = parse_number(item.get("y"))
             vol_lots = parse_int(item.get("v"), default=0) or 0
@@ -261,7 +277,7 @@ def _fetch_mis_chunk(
             if price is None:
                 continue
 
-            q_date = parse_roc_or_iso_date(item.get("d")) or today_tw
+            q_date = raw_d or today_tw
             change_pct = (
                 round((price - prev_close) / prev_close * 100, 2)
                 if prev_close and prev_close > 0
@@ -287,7 +303,7 @@ def _fetch_mis_chunk(
 def fetch_realtime_quotes(
     stock_ids: list[str],
     market_map: Optional[dict[str, str]] = None,
-    timeout: float = 4.0,
+    timeout: float = 5.0,
 ) -> list[dict[str, Any]]:
     """Fetch realtime quotes with deduplication, 15s unified cache, and concurrent batching."""
     clean_ids = list(dict.fromkeys(sid.strip() for sid in stock_ids if sid and sid.strip()))
@@ -321,7 +337,7 @@ def fetch_realtime_quotes(
             remaining_ids = to_fetch
 
         if remaining_ids:
-            chunk_size = 25
+            chunk_size = 15
             chunks = [
                 remaining_ids[i : i + chunk_size]
                 for i in range(0, len(remaining_ids), chunk_size)
@@ -338,6 +354,36 @@ def fetch_realtime_quotes(
                     for fut in as_completed(futures):
                         for q in fut.result():
                             results_by_id.setdefault(q["stock_id"], q)
+
+            # Fallback to Yahoo Finance for any stock missing due to MIS chunk failure/timeout
+            missing_ids = [sid for sid in remaining_ids if sid not in results_by_id]
+            if missing_ids:
+                logger.warning(
+                    "MIS missing %d/%d quotes; falling back to Yahoo Finance",
+                    len(missing_ids),
+                    len(remaining_ids),
+                )
+                today_tw = datetime.now(TAIPEI_TZ).date()
+                with ThreadPoolExecutor(max_workers=min(8, len(missing_ids))) as pool:
+                    yh_futures = {
+                        pool.submit(_fetch_yahoo_quote, sid, (market_map or {}).get(sid)): sid
+                        for sid in missing_ids
+                    }
+                    for fut in as_completed(yh_futures):
+                        sid = yh_futures[fut]
+                        try:
+                            yh = fut.result()
+                        except Exception:
+                            yh = None
+                        if yh and yh.get("price"):
+                            results_by_id[sid] = yh
+                            with _CACHE_LOCK:
+                                _reset_daily_valid_cache_if_needed(today_tw)
+                                _LAST_VALID_INTRADAY[sid] = {
+                                    "price": float(yh["price"]),
+                                    "volume_lots": int(yh.get("volume_lots") or 0),
+                                    "source": "yahoo",
+                                }
 
         store_ts = pytime.monotonic()
         with _CACHE_LOCK:

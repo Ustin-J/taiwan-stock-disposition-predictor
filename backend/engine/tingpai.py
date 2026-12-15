@@ -361,6 +361,8 @@ def evaluate_predictions(
         | set(upcoming_disp_map.keys())
     )
     items: list[dict[str, Any]] = []
+    live_quote_count = 0
+    market_open_now = is_taiwan_market_open()
     overrides = dict(realtime_overrides) if realtime_overrides is not None else {}
     if realtime_overrides is None and candidate_ids:
         try:
@@ -516,8 +518,13 @@ def evaluate_predictions(
         use_rt = bool(
             rt_raw
             and rt_raw.get("price") is not None
-            and (latest_q is None or rt_date >= latest_q.trade_date)
+            and (
+                (not market_open_now and (latest_q is None or rt_date >= latest_q.trade_date))
+                or (market_open_now and rt_date == today_tw)
+            )
         )
+        if use_rt:
+            live_quote_count += 1
         rt = rt_raw if use_rt else {}
 
         current_price = float(
@@ -705,9 +712,12 @@ def evaluate_predictions(
             )
         )
 
+    is_live_quote = (live_quote_count > 0) if (market_open_now and len(items) > 0) else True
     return {
         "data_date": data_date.isoformat(),
-        "is_market_open": is_taiwan_market_open(),
+        "is_market_open": market_open_now,
+        "is_live_quote": is_live_quote,
+        "live_quote_count": live_quote_count,
         "total": len(items),
         "items": items,
     }

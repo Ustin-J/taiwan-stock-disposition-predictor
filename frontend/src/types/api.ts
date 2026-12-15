@@ -80,6 +80,8 @@ export interface PredictionItem {
 export interface PredictionsResponse {
   data_date: string;
   is_market_open: boolean;
+  is_live_quote?: boolean;
+  live_quote_count?: number;
   total: number;
   items: PredictionItem[];
   is_initializing?: boolean;
@@ -332,6 +334,8 @@ export interface RealtimeQuoteItem {
 
 export interface RealtimeQuotesResponse {
   is_market_open: boolean;
+  is_live_quote?: boolean;
+  live_quote_count?: number;
   last_updated: string;
   quotes: RealtimeQuoteItem[];
   new_alerts: AlertItem[];
