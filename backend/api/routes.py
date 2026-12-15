@@ -359,6 +359,33 @@ def _compute_dispositions_payload(
             intraday_low=eff_low,
         )
 
+        # Compute reason_tags (漲太兇 / 跌太兇 / 當沖過高 / 其他異常)
+        reason_text = latest.reason or ""
+        disp_reason_tags: list[str] = []
+        has_day_trade = ("當日沖銷" in reason_text) or ("沖銷" in reason_text) or ("當沖" in reason_text)
+        if has_day_trade:
+            disp_reason_tags.append("當沖過高")
+        has_price_or_streak = (
+            not has_day_trade
+            or any(
+                k in reason_text
+                for k in ("連續", "營業日", "累計", "漲跌幅", "漲跌", "第一款", "第二款", "第三款", "第四款", "第五款", "第六款", "第七款", "第八款", "30日", "10日", "三十", "十個")
+            )
+        )
+        if has_price_or_streak:
+            pre_q_list = [q for q in stock_quotes if q.trade_date < latest.start_date and q.close and float(q.close) > 0]
+            if len(pre_q_list) >= 2:
+                b_close = float(pre_q_list[-1].close)
+                r_close = float(pre_q_list[max(0, len(pre_q_list) - 7)].close)
+                if r_close > 0:
+                    pre_6d_ret = ((b_close - r_close) / r_close) * 100.0
+                    if pre_6d_ret > 0:
+                        disp_reason_tags.append("漲太兇")
+                    elif pre_6d_ret < 0:
+                        disp_reason_tags.append("跌太兇")
+        if not disp_reason_tags:
+            disp_reason_tags.append("其他異常")
+
         items.append(
             {
                 "stock_id": stock_id,
@@ -387,6 +414,7 @@ def _compute_dispositions_payload(
                     or (float(latest_q.turnover_rate or 0.0) if latest_q else 0.0)
                 ),
                 "reason": latest.reason,
+                "reason_tags": disp_reason_tags,
                 "is_extended": is_extended,
                 "extended_detail": extended_detail,
                 "disposition_periods": disposition_periods,

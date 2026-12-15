@@ -345,7 +345,11 @@ def evaluate_predictions(
     )
 
     att_by_stock_date: dict[str, dict[date, AttentionHistory]] = {}
+    day_trade_att_ids: set[str] = set()
     for row in att_rows:
+        reason_txt = row.reason or ""
+        if "當日沖銷" in reason_txt or "沖銷" in reason_txt or "當沖" in reason_txt:
+            day_trade_att_ids.add(row.stock_id)
         if not _is_clause_1_to_8(row):
             continue
         disp_start = latest_disp_start.get(row.stock_id)
@@ -614,15 +618,45 @@ def evaluate_predictions(
             and abs(distance_pct) <= 3.0
         )
         is_tingpai_reached = bool(days_to_disposition == 1 and (price_met or vol_reached))
+        is_unreachable = trig["trigger_price_note"] in ("跌停亦不達標", "漲停亦不達標")
 
         if is_upcoming:
             status_light = "RED"
         elif is_tingpai_reached:
             status_light = "RED"
-        elif days_to_disposition == 1 or distance_pct <= 3.0:
+        elif (not is_unreachable) and abs(distance_pct) <= 3.0:
             status_light = "YELLOW"
         else:
             status_light = "GREEN"
+
+        reason_tags: list[str] = []
+        if is_upcoming and upcoming_disp:
+            u_reason = upcoming_disp.reason or ""
+            if "當日沖銷" in u_reason or "沖銷" in u_reason or "當沖" in u_reason or stock_id in day_trade_att_ids:
+                reason_tags.append("當沖過高")
+            pre_u = [q for q in quotes if q.trade_date < upcoming_disp.start_date and q.close and float(q.close) > 0]
+            if len(pre_u) >= 2:
+                u_base = float(pre_u[-1].close)
+                u_ref = float(pre_u[max(0, len(pre_u) - 7)].close)
+                if u_ref > 0:
+                    u_ret = ((u_base - u_ref) / u_ref) * 100.0
+                    if u_ret > 0:
+                        reason_tags.append("漲太兇")
+                    elif u_ret < 0:
+                        reason_tags.append("跌太兇")
+            elif trig["is_bearish_trigger"]:
+                reason_tags.append("跌太兇")
+            else:
+                reason_tags.append("漲太兇")
+        else:
+            if stock_id in day_trade_att_ids or "當沖" in official_warn or "沖銷" in official_warn:
+                reason_tags.append("當沖過高")
+            if trig["is_bearish_trigger"]:
+                reason_tags.append("跌太兇")
+            else:
+                reason_tags.append("漲太兇")
+        if not reason_tags:
+            reason_tags.append("其他異常")
 
         if is_upcoming and upcoming_disp:
             offense_type = upcoming_disp.offense_type
@@ -678,6 +712,8 @@ def evaluate_predictions(
                 "distance_to_trigger_price_pct": distance_pct,
                 "trigger_price_note": trig["trigger_price_note"],
                 "trigger_rule_tag": trig["trigger_rule_tag"],
+                "is_bearish_trigger": bool(trig.get("is_bearish_trigger", False)),
+                "reason_tags": reason_tags,
                 "volume_required": trig["volume_required"],
                 "trigger_volume_lots": trigger_volume_lots,
                 "trigger_volume_label": trig["trigger_volume_label"],

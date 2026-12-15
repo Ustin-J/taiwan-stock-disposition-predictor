@@ -19,6 +19,7 @@ import {
   formatMarketLabel,
   formatPrice,
   formatSignedPct,
+  getReasonTagBadgeClass,
   getTwColorClass,
   isValidNumber,
 } from "@/lib/format";
@@ -173,6 +174,9 @@ export function PredictionsTab({
                 trigVol > 0 &&
                 Math.max(liveVol, liveEstVol) >= trigVol
             );
+            const isUnreachable =
+              item.trigger_price_note === "跌停亦不達標" ||
+              item.trigger_price_note === "漲停亦不達標";
             return {
               ...item,
               current_price: q.price,
@@ -190,7 +194,7 @@ export function PredictionsTab({
               distance_to_trigger_price_pct: distPct,
               status_light: item.is_upcoming_disposition || reached
                 ? "RED"
-                : distPct <= 3.0
+                : !isUnreachable && Math.abs(distPct) <= 3.0
                   ? "YELLOW"
                   : "GREEN",
             };
@@ -556,6 +560,14 @@ export function PredictionsTab({
                           <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700 text-[11px]">
                             {item.offense_type} · {item.predicted_interval_min}分盤 · 關{item.predicted_total_days ?? (item.offense_type === "累犯" ? 7 : 5)}天
                           </span>
+                          {(item.reason_tags || []).map((tag) => (
+                            <span
+                              key={tag}
+                              className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold whitespace-nowrap ${getReasonTagBadgeClass(tag)}`}
+                            >
+                              {tag}
+                            </span>
+                          ))}
                         </div>
                         <div className="text-[11px] text-slate-500 font-mono mt-1">
                           款一:{item.attention_clause1_streak} / 10日:{item.attention_10d} / 30日:{item.attention_30d}
@@ -593,44 +605,72 @@ export function PredictionsTab({
                             </div>
                           </div>
                         ) : (
-                          <div>
-                            <div className="flex items-center justify-end gap-1.5">
-                              {item.trigger_rule_tag === "高價差條款" && (
-                                <span className="text-[10px] px-1 py-0.5 rounded bg-purple-500/20 text-purple-300 border border-purple-500/30 leading-none">
-                                  價差條款
-                                </span>
-                              )}
-                              <span className="text-amber-400 font-semibold">
-                                {formatPrice(item.trigger_price)}
-                              </span>
-                            </div>
-                            <div className="flex items-center justify-end gap-1.5 mt-0.5 flex-wrap">
-                              {item.trigger_price_note && (
-                                <span
-                                  className={`text-[10px] px-1.5 py-0.5 rounded border leading-none font-semibold ${
-                                    item.trigger_price_note === "跌停仍達標"
-                                      ? "bg-red-500/20 text-red-300 border-red-500/40"
-                                      : "bg-slate-800 text-slate-300 border-slate-600"
-                                  }`}
-                                >
-                                  {item.trigger_price_note}
-                                </span>
-                              )}
-                              <span
-                                className={`text-[11px] ${
-                                  isValidNumber(item.distance_to_trigger_price_pct) &&
-                                  item.distance_to_trigger_price_pct <= 0
-                                    ? "text-red-400 font-bold"
-                                    : isValidNumber(item.distance_to_trigger_price_pct) &&
-                                        item.distance_to_trigger_price_pct <= 3
-                                      ? "text-amber-400"
-                                      : "text-slate-400"
-                                }`}
-                              >
-                                距離 {formatSignedPct(item.distance_to_trigger_price_pct, 2)}
-                              </span>
-                            </div>
-                          </div>
+                          (() => {
+                            const isBearish = Boolean(item.is_bearish_trigger);
+                            const dist = item.distance_to_trigger_price_pct;
+                            const hasDist = isValidNumber(dist);
+                            const absDist = hasDist ? Math.abs(dist).toFixed(2) : null;
+                            const isBroken = hasDist && (isBearish ? dist >= 0 : dist <= 0);
+                            const isUnreachable =
+                              item.trigger_price_note === "跌停亦不達標" ||
+                              item.trigger_price_note === "漲停亦不達標";
+                            const isNear3Pct =
+                              !isBroken && !isUnreachable && hasDist && Math.abs(dist) <= 3.0;
+                            const distText =
+                              absDist === null
+                                ? "—"
+                                : isBroken
+                                  ? `${isBearish ? "已跌破" : "已漲破"} ${absDist}%`
+                                  : `${isBearish ? "再跌" : "再漲"} ${absDist}% 觸發`;
+                            return (
+                              <div>
+                                <div className="flex items-center justify-end gap-1.5 flex-wrap">
+                                  {item.trigger_rule_tag === "高價差條款" && (
+                                    <span className="text-[10px] px-1 py-0.5 rounded bg-purple-500/20 text-purple-300 border border-purple-500/30 leading-none">
+                                      價差條款
+                                    </span>
+                                  )}
+                                  <span
+                                    className={`text-[10px] px-1.5 py-0.5 rounded border leading-none font-sans font-semibold ${
+                                      isBearish
+                                        ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/40"
+                                        : "bg-rose-500/15 text-rose-300 border-rose-500/40"
+                                    }`}
+                                  >
+                                    {isBearish ? "跌破" : "漲破"}
+                                  </span>
+                                  <span className="text-amber-400 font-semibold whitespace-nowrap">
+                                    {isBearish ? "≤" : "≥"} {formatPrice(item.trigger_price)}
+                                  </span>
+                                </div>
+                                <div className="flex items-center justify-end gap-1.5 mt-0.5 flex-wrap">
+                                  {item.trigger_price_note && (
+                                    <span
+                                      className={`text-[10px] px-1.5 py-0.5 rounded border leading-none font-semibold ${
+                                        item.trigger_price_note === "跌停仍達標" ||
+                                        item.trigger_price_note === "漲停仍達標"
+                                          ? "bg-red-500/20 text-red-300 border-red-500/40"
+                                          : "bg-slate-800 text-slate-300 border-slate-600"
+                                      }`}
+                                    >
+                                      {item.trigger_price_note}
+                                    </span>
+                                  )}
+                                  <span
+                                    className={`text-[11px] font-sans whitespace-nowrap ${
+                                      isBroken
+                                        ? "text-red-400 font-bold"
+                                        : isNear3Pct
+                                          ? "text-amber-400 font-semibold"
+                                          : "text-slate-400"
+                                    }`}
+                                  >
+                                    {distText}
+                                  </span>
+                                </div>
+                              </div>
+                            );
+                          })()
                         )}
                       </td>
 

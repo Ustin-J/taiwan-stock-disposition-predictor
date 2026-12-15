@@ -43,3 +43,16 @@ export function formatMarketLabel(market: string | null | undefined): string {
   if (market === "TPEX") return "上櫃";
   return market || "-";
 }
+
+export function getReasonTagBadgeClass(tag: string): string {
+  switch (tag) {
+    case "漲太兇":
+      return "bg-rose-500/15 text-rose-400 border-rose-500/30";
+    case "跌太兇":
+      return "bg-emerald-500/15 text-emerald-400 border-emerald-500/30";
+    case "當沖過高":
+      return "bg-purple-500/15 text-purple-300 border-purple-500/30";
+    default:
+      return "bg-slate-700/40 text-slate-300 border-slate-600/40";
+  }
+}

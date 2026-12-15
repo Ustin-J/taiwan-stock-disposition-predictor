@@ -62,6 +62,8 @@ export interface PredictionItem {
   distance_to_trigger_price_pct: number;
   trigger_price_note?: string;
   trigger_rule_tag?: string;
+  is_bearish_trigger?: boolean;
+  reason_tags?: string[];
   volume_required?: boolean;
   trigger_volume_lots: number | null;
   trigger_volume_label?: string;
@@ -112,6 +114,7 @@ export interface DispositionItem {
   volume_lots: number;
   turnover_rate: number;
   reason: string;
+  reason_tags?: string[];
   is_extended?: boolean;
   extended_detail?: string | null;
   disposition_periods?: { start_date: string; end_date: string; label?: string }[];

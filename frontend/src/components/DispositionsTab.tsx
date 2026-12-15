@@ -11,6 +11,7 @@ import {
   formatMarketLabel,
   formatPrice,
   formatSignedPct,
+  getReasonTagBadgeClass,
   getTwColorClass,
 } from "@/lib/format";
 import type {
@@ -368,6 +369,14 @@ export function DispositionsTab({
                           <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700 text-[11px]">
                             {item.offense_type}
                           </span>
+                          {(item.reason_tags || []).map((tag) => (
+                            <span
+                              key={tag}
+                              className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold whitespace-nowrap ${getReasonTagBadgeClass(tag)}`}
+                            >
+                              {tag}
+                            </span>
+                          ))}
                           {item.is_extended && (
                             <span
                               className="px-1.5 py-0.5 rounded bg-orange-500/20 text-orange-300 border border-orange-500/40 text-[11px] font-semibold whitespace-nowrap"

@@ -45,6 +45,8 @@ class PredictionItem(BaseModel):
     distance_to_trigger_price_pct: float
     trigger_price_note: str = ""
     trigger_rule_tag: str = "標準漲幅"
+    is_bearish_trigger: bool = False
+    reason_tags: list[str] = Field(default_factory=list)
     volume_required: bool = True
     trigger_volume_lots: Optional[int] = None
     trigger_volume_label: str = ""
@@ -102,6 +104,7 @@ class DispositionItem(BaseModel):
     volume_lots: int
     turnover_rate: float
     reason: str
+    reason_tags: list[str] = Field(default_factory=list)
     is_extended: bool = False
     extended_detail: Optional[str] = None
     disposition_periods: list[DispositionPeriodItem] = Field(default_factory=list)
