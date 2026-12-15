@@ -26,7 +26,9 @@ TWSE_MIS_URL = "https://mis.twse.com.tw/stock/api/getStockInfo.jsp"
 TWSE_MI_INDEX_URL = "https://www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX"
 TWSE_BFIAMU_URL = "https://www.twse.com.tw/rwd/zh/afterTrading/BFIAMU"
 TWSE_FMTQIK_URL = "https://www.twse.com.tw/rwd/zh/afterTrading/FMTQIK"
+TWSE_MI_5MINS_URL = "https://www.twse.com.tw/rwd/zh/afterTrading/MI_5MINS"
 TAIFEX_QUOTE_URL = "https://mis.taifex.com.tw/futures/api/getQuoteList"
+TAIFEX_CHART_1M_URL = "https://mis.taifex.com.tw/futures/api/getChartData1M"
 YAHOO_CHART_URL = "https://query1.finance.yahoo.com/v8/finance/chart/{symbol}"
 
 YAHOO_HEADERS = {
@@ -208,6 +210,91 @@ class PublicFreeMarketProvider(BaseMarketQuoteProvider):
         except Exception as exc:
             logger.debug("TAIFEX TXF fetch failed: %s", exc)
         return None
+
+    def _fetch_taifex_txf_1m(self, symbol_id: str) -> dict[str, float]:
+        """Fetch 1-minute TXF intraday closes (08:45~13:45) from TAIFEX getChartData1M."""
+        out: dict[str, float] = {}
+        if not symbol_id:
+            return out
+        try:
+            resp = requests.post(
+                TAIFEX_CHART_1M_URL,
+                json={"SymbolID": symbol_id},
+                headers={
+                    "User-Agent": DEFAULT_HEADERS["User-Agent"],
+                    "Accept": "application/json, text/plain, */*",
+                    "Content-Type": "application/json",
+                },
+                timeout=6.0,
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            ticks = (data.get("RtData") or {}).get("Ticks") or []
+            for row in ticks:
+                if not isinstance(row, list) or len(row) < 5:
+                    continue
+                t_str = str(row[0] or "").strip()
+                close_p = parse_number(row[4])
+                if len(t_str) >= 4 and close_p is not None and close_p > 0:
+                    hm = f"{t_str[:2]}:{t_str[2:4]}"
+                    if "08:45" <= hm <= "13:45":
+                        out[hm] = round(float(close_p), 2)
+        except Exception as exc:
+            logger.debug("TAIFEX getChartData1M (%s) failed: %s", symbol_id, exc)
+        return out
+
+    def _fetch_twse_mi_5mins(
+        self, target_date: str
+    ) -> tuple[dict[str, float], Optional[float], Optional[float]]:
+        """Fetch TWSE MI_5MINS -> (per_minute_vol_billion, bid_lots_10k, ask_lots_10k)."""
+        vol_by_min: dict[str, float] = {}
+        bid_10k: Optional[float] = None
+        ask_10k: Optional[float] = None
+        try:
+            ymd = target_date.replace("-", "")
+            resp = requests.get(
+                TWSE_MI_5MINS_URL,
+                params={"response": "json", "date": ymd},
+                headers={**DEFAULT_HEADERS, "Referer": "https://www.twse.com.tw/"},
+                verify=False,
+                timeout=8.0,
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            if data.get("stat") != "OK":
+                return vol_by_min, bid_10k, ask_10k
+            rows = data.get("data") or []
+            cum_by_min: dict[str, float] = {}
+            last_bid: Optional[float] = None
+            last_ask: Optional[float] = None
+            for row in rows:
+                if not isinstance(row, list) or len(row) < 8:
+                    continue
+                t_raw = str(row[0] or "").strip()
+                if len(t_raw) < 5:
+                    continue
+                hm = t_raw[:5]
+                cum_amt_m = parse_number(row[7])  # 百萬元
+                if cum_amt_m is not None:
+                    cum_by_min[hm] = float(cum_amt_m) / 100.0  # 億元
+                b_lots = parse_number(row[2])
+                a_lots = parse_number(row[4])
+                if b_lots is not None:
+                    last_bid = round(float(b_lots) / 10000.0, 2)
+                if a_lots is not None:
+                    last_ask = round(float(a_lots) / 10000.0, 2)
+
+            prev_cum = 0.0
+            for hm in sorted(cum_by_min.keys()):
+                cur = cum_by_min[hm]
+                delta = max(0.0, cur - prev_cum)
+                vol_by_min[hm] = round(delta, 2)
+                prev_cum = max(prev_cum, cur)
+            bid_10k = last_bid
+            ask_10k = last_ask
+        except Exception as exc:
+            logger.debug("TWSE MI_5MINS (%s) failed: %s", target_date, exc)
+        return vol_by_min, bid_10k, ask_10k
 
     def _fetch_yahoo_twii_1m(self) -> Optional[dict[str, Any]]:
         try:
@@ -438,12 +525,25 @@ class PublicFreeMarketProvider(BaseMarketQuoteProvider):
                     prev_vol_billion = r["volume_billion"]
                     break
 
+        # Fetch TXF 1m chart & TWSE MI_5MINS (minute turnover + bid/ask 10k lots) in parallel
+        with ThreadPoolExecutor(max_workers=2, thread_name_prefix="mkt-intraday-extra") as extra_pool:
+            f_txf_1m = (
+                extra_pool.submit(self._fetch_taifex_txf_1m, str(txf_quote["symbol_id"]))
+                if txf_quote and txf_quote.get("symbol_id")
+                else None
+            )
+            f_mi5 = extra_pool.submit(self._fetch_twse_mi_5mins, data_date)
+            txf_1m_map = f_txf_1m.result() if f_txf_1m else {}
+            mi5_vol_map, mi5_bid_10k, mi5_ask_10k = f_mi5.result()
+
         # Record live ticks into per-day buffer
         now_hm = datetime.now(TAIPEI_TZ).strftime("%H:%M")
         with self._lock:
             day_buf = self._tick_buffer.setdefault(data_date, {"taiex": {}, "txf": {}})
             if market_open and mis_price is not None:
                 day_buf["taiex"][now_hm] = mis_price
+            if txf_1m_map:
+                day_buf["txf"].update(txf_1m_map)
             if txf_quote and txf_quote.get("price") is not None:
                 hm_txf = now_hm
                 t_raw = str(txf_quote.get("time") or "")
@@ -459,8 +559,8 @@ class PublicFreeMarketProvider(BaseMarketQuoteProvider):
 
         for b in yahoo_bars:
             hm = b["time"]
-            vol_b: Optional[float] = None
-            if today_vol_billion is not None and total_yahoo_vol > 0:
+            vol_b: Optional[float] = mi5_vol_map.get(hm)
+            if vol_b is None and not mi5_vol_map and today_vol_billion is not None and total_yahoo_vol > 0:
                 vol_b = round(today_vol_billion * (b["volume"] / total_yahoo_vol), 2)
             pts_map[hm] = {
                 "time": hm,
@@ -471,15 +571,29 @@ class PublicFreeMarketProvider(BaseMarketQuoteProvider):
 
         for hm, val in taiex_ticks.items():
             if hm not in pts_map:
-                pts_map[hm] = {"time": hm, "taiex": round(val, 2), "txf": txf_ticks.get(hm), "volume_billion": None}
+                pts_map[hm] = {
+                    "time": hm,
+                    "taiex": round(val, 2),
+                    "txf": txf_ticks.get(hm),
+                    "volume_billion": mi5_vol_map.get(hm),
+                }
             else:
                 pts_map[hm]["taiex"] = round(val, 2)
 
         for hm, val in txf_ticks.items():
             if hm not in pts_map:
-                pts_map[hm] = {"time": hm, "taiex": None, "txf": round(val, 2), "volume_billion": None}
+                pts_map[hm] = {
+                    "time": hm,
+                    "taiex": None,
+                    "txf": round(val, 2),
+                    "volume_billion": mi5_vol_map.get(hm),
+                }
             else:
                 pts_map[hm]["txf"] = round(val, 2)
+
+        for hm, v_val in mi5_vol_map.items():
+            if hm in pts_map and pts_map[hm].get("volume_billion") is None:
+                pts_map[hm]["volume_billion"] = v_val
 
         # Ensure latest point reflects MIS & TXF latest price
         sorted_times = sorted(pts_map.keys())
@@ -519,8 +633,8 @@ class PublicFreeMarketProvider(BaseMarketQuoteProvider):
             "limit_down_count": mi_ms.get("limit_down_count") if mi_ms.get("date") == data_date else None,
             "volume_billion": today_vol_billion,
             "prev_volume_billion": prev_vol_billion,
-            "bid_lots_10k": None,
-            "ask_lots_10k": None,
+            "bid_lots_10k": mi5_bid_10k,
+            "ask_lots_10k": mi5_ask_10k,
         }
 
         result = {

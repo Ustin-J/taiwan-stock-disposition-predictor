@@ -302,7 +302,7 @@ def _fetch_chips_for_date(dt: date) -> Optional[dict[str, Any]]:
 def sync_market_kline_and_chips(
     db: Session,
     lookback_days: int = 1200,
-    chips_days: int = 90,
+    chips_days: int = 120,
 ) -> dict[str, int]:
     """Incrementally sync >= 3 years of market K-lines and recent chips into SQLite."""
     with _SYNC_LOCK:
@@ -400,7 +400,7 @@ def sync_market_kline_and_chips(
 
         chips_upserted = 0
         if target_dates:
-            with ThreadPoolExecutor(max_workers=4, thread_name_prefix="mkt-chips") as pool:
+            with ThreadPoolExecutor(max_workers=6, thread_name_prefix="mkt-chips") as pool:
                 futs = {pool.submit(_fetch_chips_for_date, d): d for d in target_dates}
                 for fut in as_completed(futs):
                     res = fut.result()
@@ -486,8 +486,9 @@ def get_market_kline(
     limit: int = 800,
 ) -> dict[str, Any]:
     count = db.scalar(select(func.count(MarketDailyKline.id))) or 0
-    if count < 250:
-        sync_market_kline_and_chips(db, lookback_days=1200, chips_days=60)
+    chips_count = db.scalar(select(func.count(MarketDailyChips.id))) or 0
+    if count < 250 or chips_count < 60:
+        sync_market_kline_and_chips(db, lookback_days=1200, chips_days=120)
 
     fetch_limit = limit if period == "day" else min(limit * 22, 2000)
     kline_rows = list(

@@ -50,11 +50,6 @@ interface TopNavProps {
 
 const TABS: { id: ActiveTab; label: string; icon: React.ReactNode }[] = [
   {
-    id: "market",
-    label: "大盤",
-    icon: <TrendingUp className="w-4 h-4" />,
-  },
-  {
     id: "predictions",
     label: "🔥 注意預測",
     icon: <Flame className="w-4 h-4" />,
@@ -78,6 +73,11 @@ const TABS: { id: ActiveTab; label: string; icon: React.ReactNode }[] = [
     id: "double-blade",
     label: "⚔️ 雙刀戰法",
     icon: <Swords className="w-4 h-4" />,
+  },
+  {
+    id: "market",
+    label: "大盤",
+    icon: <TrendingUp className="w-4 h-4" />,
   },
 ];
 

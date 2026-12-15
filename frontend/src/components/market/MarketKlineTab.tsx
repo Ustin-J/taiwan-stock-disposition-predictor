@@ -50,11 +50,117 @@ const INDICATOR_OPTIONS: IndicatorOption[] = [
 type PresetKey = "custom" | "inst" | "tech";
 
 const MA_CONFIGS = [
-  { key: "ma10", period: 10, label: "10MA", color: "#F59E0B" },
-  { key: "ma20", period: 20, label: "20MA", color: "#38BDF8" },
-  { key: "ma50", period: 50, label: "50MA", color: "#A855F7" },
-  { key: "ma200", period: 200, label: "200MA", color: "#EC4899" },
+  { key: "ma10", period: 10, label: "10MA", color: "#22c55e" },
+  { key: "ma20", period: 20, label: "20MA", color: "#facc15" },
+  { key: "ma50", period: 50, label: "50MA", color: "#ef4444" },
+  { key: "ma200", period: 200, label: "200MA", color: "#a855f7" },
 ] as const;
+
+function createDualScaleDraw<D extends Record<string, number | undefined>>(
+  barKey: keyof D & string,
+  lineKey: keyof D & string,
+  lineColor: string
+) {
+  return ({
+    ctx,
+    chart,
+    indicator,
+    bounding,
+    xAxis,
+  }: import("klinecharts").IndicatorDrawParams<D, unknown, unknown>): boolean => {
+    const result = indicator.result;
+    if (!result || result.length === 0) return true;
+    const range = chart.getVisibleRange();
+    const from = Math.max(0, range.from);
+    const to = Math.min(result.length - 1, range.to);
+    if (to < from) return true;
+
+    let maxAbsBar = 0;
+    let minLine = Infinity;
+    let maxLine = -Infinity;
+    for (let i = from; i <= to; i += 1) {
+      const row = result[i];
+      if (!row) continue;
+      const bv = row[barKey];
+      if (typeof bv === "number" && Number.isFinite(bv)) {
+        const abs = Math.abs(bv);
+        if (abs > maxAbsBar) maxAbsBar = abs;
+      }
+      const lv = row[lineKey];
+      if (typeof lv === "number" && Number.isFinite(lv)) {
+        if (lv < minLine) minLine = lv;
+        if (lv > maxLine) maxLine = lv;
+      }
+    }
+
+    const { top, height, left, width } = bounding;
+    const midY = top + height / 2;
+    const halfH = Math.max(8, height * 0.42);
+    const barW = Math.max(2, Math.floor((chart.getBarSpace().bar || 6) * 0.68));
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(left, top, width, height);
+    ctx.clip();
+
+    // Subtle 0-axis in vertical center
+    ctx.strokeStyle = "rgba(148, 163, 184, 0.2)";
+    ctx.lineWidth = 1;
+    ctx.setLineDash([3, 3]);
+    ctx.beginPath();
+    ctx.moveTo(left, midY);
+    ctx.lineTo(left + width, midY);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Independent bars centered around midY
+    if (maxAbsBar > 0) {
+      for (let i = from; i <= to; i += 1) {
+        const row = result[i];
+        const bv = row?.[barKey];
+        if (typeof bv !== "number" || !Number.isFinite(bv) || bv === 0) continue;
+        const x = xAxis.convertToPixel(i);
+        const h = Math.max(1.5, (Math.abs(bv) / maxAbsBar) * halfH);
+        ctx.fillStyle = bv >= 0 ? "rgba(239, 68, 68, 0.82)" : "rgba(34, 197, 94, 0.82)";
+        if (bv >= 0) {
+          ctx.fillRect(x - barW / 2, midY - h, barW, h);
+        } else {
+          ctx.fillRect(x - barW / 2, midY, barW, h);
+        }
+      }
+    }
+
+    // Independent line mapped to 12%..88% of pane height
+    if (minLine !== Infinity && maxLine !== -Infinity) {
+      const padTop = top + height * 0.12;
+      const usableH = Math.max(10, height * 0.76);
+      const span = maxLine - minLine;
+      ctx.strokeStyle = lineColor;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      let started = false;
+      for (let i = from; i <= to; i += 1) {
+        const lv = result[i]?.[lineKey];
+        if (typeof lv !== "number" || !Number.isFinite(lv)) {
+          started = false;
+          continue;
+        }
+        const x = xAxis.convertToPixel(i);
+        const y = span > 0 ? padTop + ((maxLine - lv) / span) * usableH : midY;
+        if (!started) {
+          ctx.moveTo(x, y);
+          started = true;
+        } else {
+          ctx.lineTo(x, y);
+        }
+      }
+      ctx.stroke();
+    }
+
+    ctx.restore();
+    return true;
+  };
+}
 
 let customIndicatorsRegistered = false;
 
@@ -82,10 +188,10 @@ function ensureCustomIndicatorsRegistered(
     ],
     styles: {
       lines: [
-        { color: "#F59E0B", size: 1.3, style: "solid", smooth: false, dashedValue: [2, 2] },
-        { color: "#38BDF8", size: 1.3, style: "solid", smooth: false, dashedValue: [2, 2] },
-        { color: "#A855F7", size: 1.3, style: "solid", smooth: false, dashedValue: [2, 2] },
-        { color: "#EC4899", size: 1.4, style: "solid", smooth: false, dashedValue: [2, 2] },
+        { color: "#22c55e", size: 1.4, style: "solid", smooth: false, dashedValue: [2, 2] },
+        { color: "#facc15", size: 1.4, style: "solid", smooth: false, dashedValue: [2, 2] },
+        { color: "#ef4444", size: 1.4, style: "solid", smooth: false, dashedValue: [2, 2] },
+        { color: "#a855f7", size: 1.5, style: "solid", smooth: false, dashedValue: [2, 2] },
       ],
     },
     calc: (dataList, indicator) => {
@@ -201,7 +307,7 @@ function ensureCustomIndicatorsRegistered(
     },
   });
 
-  // 4. Institutional net buy/sell + cumulative helper
+  // 4. Institutional net buy/sell + cumulative helper (dual independent scales)
   const registerInstIndicator = (
     name: string,
     shortName: string,
@@ -216,23 +322,13 @@ function ensureCustomIndicatorsRegistered(
       precision: 2,
       figures: [
         {
-          key: "net",
-          title: `${shortName}(億): `,
-          type: "bar",
-          baseValue: 0,
-          styles: ({ data }) => {
-            const val = data.current?.net ?? 0;
-            const color = val >= 0 ? "rgba(239, 68, 68, 0.8)" : "rgba(34, 197, 94, 0.8)";
-            return { color, borderColor: color };
-          },
-        },
-        {
           key: "cum",
           title: "累計(億): ",
           type: "line",
-          styles: () => ({ color: cumColor, size: 1.3, style: "solid" }),
+          styles: () => ({ color: cumColor, size: 1.5, style: "solid" }),
         },
       ],
+      draw: createDualScaleDraw<{ net?: number; cum?: number }>("net", "cum", cumColor),
       calc: (dataList) =>
         dataList.map((d) => {
           const netRaw = d[barField as string];
@@ -251,7 +347,7 @@ function ensureCustomIndicatorsRegistered(
   registerInstIndicator("TW_INST_DEALER_HEDGE", "自營(避)", "dealer_hedge", "dealer_hedge_cum", "#EC4899");
   registerInstIndicator("TW_INST_THREE", "三大法人", "three_inst_total", "three_inst_cum", "#FACC15");
 
-  // 5. Margin & Short
+  // 5. Margin & Short (dual independent scales)
   registerIndicator<{ balance?: number; change?: number }>({
     name: "TW_MARGIN",
     shortName: "融資",
@@ -264,18 +360,8 @@ function ensureCustomIndicatorsRegistered(
         type: "line",
         styles: () => ({ color: "#F59E0B", size: 1.5, style: "solid" }),
       },
-      {
-        key: "change",
-        title: "融資增減(億): ",
-        type: "bar",
-        baseValue: 0,
-        styles: ({ data }) => {
-          const val = data.current?.change ?? 0;
-          const color = val >= 0 ? "rgba(239, 68, 68, 0.75)" : "rgba(34, 197, 94, 0.75)";
-          return { color, borderColor: color };
-        },
-      },
     ],
+    draw: createDualScaleDraw<{ balance?: number; change?: number }>("change", "balance", "#F59E0B"),
     calc: (dataList) =>
       dataList.map((d) => ({
         balance: typeof d.margin_balance === "number" ? d.margin_balance : undefined,
@@ -295,18 +381,8 @@ function ensureCustomIndicatorsRegistered(
         type: "line",
         styles: () => ({ color: "#38BDF8", size: 1.5, style: "solid" }),
       },
-      {
-        key: "change",
-        title: "融券增減(張): ",
-        type: "bar",
-        baseValue: 0,
-        styles: ({ data }) => {
-          const val = data.current?.change ?? 0;
-          const color = val >= 0 ? "rgba(239, 68, 68, 0.75)" : "rgba(34, 197, 94, 0.75)";
-          return { color, borderColor: color };
-        },
-      },
     ],
+    draw: createDualScaleDraw<{ balance?: number; change?: number }>("change", "balance", "#38BDF8"),
     calc: (dataList) =>
       dataList.map((d) => ({
         balance: typeof d.short_balance === "number" ? d.short_balance : undefined,
@@ -546,7 +622,7 @@ export function MarketKlineTab({
     }));
   }, [items]);
 
-  // Precompute MA values for display in the fixed top header
+  // Precompute MA & sub-pane indicator values for live crosshair readout
   const maSeries = useMemo(() => {
     const periods = [10, 20, 50, 200];
     const result: Record<number, Array<number | null>> = {
@@ -566,6 +642,56 @@ export function MarketKlineTab({
       result[p] = arr;
     });
     return result;
+  }, [items]);
+
+  const subMetrics = useMemo(() => {
+    const vol50: Array<number | null> = [];
+    let volSum = 0;
+    const kd: Array<{ k: number; d: number }> = [];
+    let prevK = 50;
+    let prevD = 50;
+    const macd: Array<{ dif: number; dea: number; bar: number }> = [];
+    let ema12 = 0;
+    let ema26 = 0;
+    let dea = 0;
+    for (let i = 0; i < items.length; i += 1) {
+      const it = items[i];
+      const v = it.volume_billion || 0;
+      volSum += v;
+      if (i >= 50) volSum -= items[i - 50].volume_billion || 0;
+      vol50.push(i >= 49 ? Number((volSum / 50).toFixed(2)) : null);
+
+      const start = Math.max(0, i - 8);
+      let hi = -Infinity;
+      let lo = Infinity;
+      for (let j = start; j <= i; j += 1) {
+        if (items[j].high > hi) hi = items[j].high;
+        if (items[j].low < lo) lo = items[j].low;
+      }
+      const rsv = hi === lo ? 50 : ((it.close - lo) / (hi - lo)) * 100;
+      const k = (2 / 3) * prevK + (1 / 3) * rsv;
+      const d = (2 / 3) * prevD + (1 / 3) * k;
+      prevK = k;
+      prevD = d;
+      kd.push({ k: Number(k.toFixed(2)), d: Number(d.toFixed(2)) });
+
+      if (i === 0) {
+        ema12 = it.close;
+        ema26 = it.close;
+        dea = 0;
+      } else {
+        ema12 = (ema12 * 11 + it.close * 2) / 13;
+        ema26 = (ema26 * 25 + it.close * 2) / 27;
+      }
+      const dif = ema12 - ema26;
+      dea = i === 0 ? dif : (dea * 8 + dif * 2) / 10;
+      macd.push({
+        dif: Number(dif.toFixed(2)),
+        dea: Number(dea.toFixed(2)),
+        bar: Number(((dif - dea) * 2).toFixed(2)),
+      });
+    }
+    return { vol50, kd, macd };
   }, [items]);
 
   // Initialize klinecharts v10 instance when data is ready (dynamic import avoids SSR window error)
@@ -775,9 +901,10 @@ export function MarketKlineTab({
       paneId: "sub_pane_2",
     });
 
-    chart.setPaneOptions({ id: "candle_pane", order: 0, minHeight: 220 });
-    chart.setPaneOptions({ id: "sub_pane_1", order: 1, height: 110, minHeight: 75 });
-    chart.setPaneOptions({ id: "sub_pane_2", order: 2, height: 110, minHeight: 75 });
+      chart.setPaneOptions({ id: "candle_pane", order: 0, minHeight: 220 });
+      chart.setPaneOptions({ id: "sub_pane_1", order: 1, height: 115, minHeight: 80 });
+      chart.setPaneOptions({ id: "sub_pane_2", order: 2, height: 115, minHeight: 80 });
+      chart.getYAxes({}).forEach((ya) => ya.override({ position: "left", inside: false }));
 
       chart.subscribeAction("onCrosshairChange", (payload) => {
         const ch = payload as Crosshair | undefined;
@@ -828,8 +955,9 @@ export function MarketKlineTab({
       name: mapSubKeyToChartName(pane2Indicator),
       paneId: "sub_pane_2",
     });
-    chart.setPaneOptions({ id: "sub_pane_1", order: 1, height: 110, minHeight: 75 });
-    chart.setPaneOptions({ id: "sub_pane_2", order: 2, height: 110, minHeight: 75 });
+    chart.setPaneOptions({ id: "sub_pane_1", order: 1, height: 115, minHeight: 80 });
+    chart.setPaneOptions({ id: "sub_pane_2", order: 2, height: 115, minHeight: 80 });
+    chart.getYAxes({}).forEach((ya) => ya.override({ position: "left", inside: false }));
   }, [pane1Indicator, pane2Indicator]);
 
   // Resize on window resize, ResizeObserver, and tab visibility
@@ -1019,6 +1147,57 @@ export function MarketKlineTab({
           />
         </div>
       </div>
+
+      {/* Sub-pane Live Crosshair Readout Bar */}
+      {activeBar && (
+        <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-[11px] font-mono tabular-nums text-slate-300 bg-[#0B0E14] border border-[#1F2737] rounded px-3 py-1.5">
+          {(
+            [
+              { title: "副圖1", key: pane1Indicator },
+              { title: "副圖2", key: pane2Indicator },
+            ] as const
+          ).map((pane) => {
+            const k = pane.key;
+            let text = "";
+            if (k === "VOL_MA50") {
+              const ma50v = subMetrics.vol50[activeIdx];
+              text = `量 ${fmtPrice(activeBar.volume_billion)}億 · 50MA ${fmtPrice(ma50v)}億`;
+            } else if (k === "FOREIGN") {
+              text = `外資 ${fmtPrice(activeBar.foreign)}億 · 累計 ${fmtPrice(activeBar.foreign_cum)}億`;
+            } else if (k === "TRUST") {
+              text = `投信 ${fmtPrice(activeBar.trust)}億 · 累計 ${fmtPrice(activeBar.trust_cum)}億`;
+            } else if (k === "DEALER_SELF") {
+              text = `自營(自) ${fmtPrice(activeBar.dealer_self)}億 · 累計 ${fmtPrice(activeBar.dealer_self_cum)}億`;
+            } else if (k === "DEALER_HEDGE") {
+              text = `自營(避) ${fmtPrice(activeBar.dealer_hedge)}億 · 累計 ${fmtPrice(activeBar.dealer_hedge_cum)}億`;
+            } else if (k === "THREE_INST") {
+              text = `三大法人 ${fmtPrice(activeBar.three_inst_total)}億 · 累計 ${fmtPrice(activeBar.three_inst_cum)}億`;
+            } else if (k === "MARGIN") {
+              text = `融資餘額 ${fmtPrice(activeBar.margin_balance)}億 · 增減 ${fmtPrice(activeBar.margin_change)}億`;
+            } else if (k === "SHORT") {
+              text = `融券餘額 ${fmtPrice(activeBar.short_balance, 0)}張 · 增減 ${fmtPrice(activeBar.short_change, 0)}張`;
+            } else if (k === "SHORT_MARGIN_RATIO") {
+              text = `券資比 ${fmtPrice(activeBar.short_margin_ratio)}%`;
+            } else if (k === "DAY_TRADE") {
+              text = `當沖比 ${fmtPrice(activeBar.day_trade_ratio)}%`;
+            } else if (k === "KD") {
+              const kd = subMetrics.kd[activeIdx];
+              text = kd ? `K(9) ${kd.k.toFixed(2)} · D(9) ${kd.d.toFixed(2)}` : "KD —";
+            } else if (k === "MACD") {
+              const m = subMetrics.macd[activeIdx];
+              text = m ? `DIF ${m.dif.toFixed(2)} · DEA ${m.dea.toFixed(2)} · OSC ${m.bar.toFixed(2)}` : "MACD —";
+            } else {
+              text = "RSI(6,12,24)";
+            }
+            return (
+              <div key={pane.title} className="flex items-center gap-1.5">
+                <span className="text-amber-400 font-sans font-semibold">{pane.title}:</span>
+                <span>{text}</span>
+              </div>
+            );
+          })}
+        </div>
+      )}
 
       {/* Chart Canvas */}
       {error && items.length === 0 ? (
