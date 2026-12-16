@@ -42,13 +42,14 @@ _CHIPS_SYNC_COOLDOWN_SEC = 1800.0  # 30 minutes per stock
 
 CLAUSE_TITLES: list[tuple[int, str]] = [
     (1, "第一款：6日累積漲跌"),
-    (2, "第二款：30/60/90日漲跌"),
-    (3, "第三款：6日漲跌+成交量"),
-    (4, "第四款：6日漲跌+週轉率"),
-    (5, "第五款：本益比/股價淨值比"),
-    (6, "第六款：當日沖銷佔比"),
-    (7, "第七款：借券/融券異常"),
+    (2, "第二款：30/60/90日漲跌異常"),
+    (3, "第三款：成交量放大"),
+    (4, "第四款：漲跌＋週轉率"),
+    (5, "第五款：券商買賣集中度"),
+    (6, "第六款：本益比／股價淨值比異常"),
+    (7, "第七款：資券異常"),
     (8, "第八款：溢價率過高"),
+    (13, "第十三款：當日沖銷佔比過高（加關天數條件）"),
 ]
 
 _CN_CLAUSE_NUM = {
@@ -60,6 +61,7 @@ _CN_CLAUSE_NUM = {
     "六": 6,
     "七": 7,
     "八": 8,
+    "十三": 13,
 }
 
 
@@ -73,20 +75,22 @@ def _clean_reason_text(text: Optional[str]) -> str:
 
 
 def _extract_all_clause_codes(row: AttentionHistory) -> list[int]:
-    """Extract all matching clause numbers (1..8) from an AttentionHistory record."""
+    """Extract all matching clause numbers (1..8, 13) from an AttentionHistory record."""
     found: list[int] = []
-    if row.clause_code is not None and 1 <= int(row.clause_code) <= 8:
-        found.append(int(row.clause_code))
+    if row.clause_code is not None:
+        code_int = int(row.clause_code)
+        if 1 <= code_int <= 8 or code_int == 13:
+            found.append(code_int)
     text = f"{row.clause or ''} {row.reason or ''}"
-    for m in re.findall(r"第([一二三四五六七八1-8])款", text):
+    for m in re.findall(r"第(十三|[一二三四五六七八]|13|[1-8])款", text):
         num = _CN_CLAUSE_NUM.get(m) or (int(m) if m.isdigit() else None)
-        if num is not None and 1 <= num <= 8 and num not in found:
+        if num is not None and (1 <= num <= 8 or num == 13) and num not in found:
             found.append(num)
     if (
-        (row.clause_code == 13 or "第十三款" in text or "當日沖銷" in text or "當沖" in text)
-        and 6 not in found
+        (row.clause_code == 13 or "第十三款" in text or "當日沖銷" in text or "當沖" in text or "沖銷標準" in text)
+        and 13 not in found
     ):
-        found.append(6)
+        found.append(13)
     return found
 
 

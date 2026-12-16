@@ -174,7 +174,7 @@ def get_predictions(
 
 @router.post("/predictions/refresh")
 def refresh_predictions_announcements(
-    backfill_days: Optional[int] = Query(None, ge=1, le=120),
+    backfill_days: Optional[int] = Query(None, ge=1, le=365),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """Manually refresh TWSE/TPEx disposition & warning announcements (2s debounce)."""

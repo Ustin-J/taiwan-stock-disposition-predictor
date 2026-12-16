@@ -395,3 +395,78 @@ def backfill_historical_dispositions_and_quotes(
     }
     logger.info("Historical 2026-08-10+ backfill complete: %s", summary)
     return summary
+
+
+def backfill_365d_attention_and_dispositions(days: int = 365) -> dict[str, Any]:
+    """Backfill past 365 days (at least from Jan 1 of current year) of attention & disposition records.
+
+    Fetches month-by-month outside any DB transaction, then upserts cleanly by unique keys.
+    """
+    import time as pytime
+
+    from backend.db.database import SessionLocal
+
+    t0 = pytime.monotonic()
+    today_tw = datetime.now(TAIPEI_TZ).date()
+    since_date = min(today_tw - timedelta(days=days), date(today_tw.year, 1, 1))
+
+    twse = TWSECrawler(rate_limit_sec=0.35)
+    tpex = TPExCrawler(rate_limit_sec=0.35)
+
+    merged_att: dict[tuple[str, date], dict[str, Any]] = {}
+    merged_disp: dict[tuple[str, date], dict[str, Any]] = {}
+
+    for m_start, m_end in _iter_month_ranges(since_date, today_tw):
+        try:
+            for row in twse.fetch_attention_notices(m_start, m_end):
+                merged_att[(row["stock_id"], row["announce_date"])] = row
+        except Exception as exc:
+            logger.warning("365d TWSE attention fetch failed (%s~%s): %s", m_start, m_end, exc)
+        pytime.sleep(0.3)
+
+        try:
+            for row in tpex.fetch_attention_notices(m_start, m_end):
+                merged_att[(row["stock_id"], row["announce_date"])] = row
+        except Exception as exc:
+            logger.warning("365d TPEx attention fetch failed (%s~%s): %s", m_start, m_end, exc)
+        pytime.sleep(0.3)
+
+        try:
+            for row in twse.fetch_dispositions(m_start, m_end):
+                merged_disp[(row["stock_id"], row["start_date"])] = row
+        except Exception as exc:
+            logger.warning("365d TWSE disposition fetch failed (%s~%s): %s", m_start, m_end, exc)
+        pytime.sleep(0.3)
+
+        try:
+            for row in tpex.fetch_dispositions(m_start, m_end):
+                merged_disp[(row["stock_id"], row["start_date"])] = row
+        except Exception as exc:
+            logger.warning("365d TPEx disposition fetch failed (%s~%s): %s", m_start, m_end, exc)
+        pytime.sleep(0.3)
+
+    att_list = list(merged_att.values())
+    disp_list = list(merged_disp.values())
+
+    att_saved = 0
+    disp_saved = 0
+    with SessionLocal() as db:
+        if att_list:
+            att_saved = bulk_upsert_attention_history(db, att_list)
+        if disp_list:
+            disp_saved = bulk_upsert_disposition_history(db, disp_list)
+            refresh_disposition_active_flags(db, today_tw)
+
+    elapsed = round(pytime.monotonic() - t0, 2)
+    logger.info(
+        "365d attention/disposition backfill completed in %.2fs (att=%d, disp=%d)",
+        elapsed,
+        att_saved,
+        disp_saved,
+    )
+    return {
+        "since_date": since_date.isoformat(),
+        "attention_saved": att_saved,
+        "dispositions_saved": disp_saved,
+        "elapsed_sec": elapsed,
+    }

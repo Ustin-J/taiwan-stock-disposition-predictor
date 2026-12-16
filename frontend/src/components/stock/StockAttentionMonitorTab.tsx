@@ -145,7 +145,7 @@ export function StockAttentionMonitorTab({ stockId }: StockAttentionMonitorTabPr
       {/* Right (8 cols): 八款條款 */}
       <div className="lg:col-span-8 rounded-xl bg-[#131722] border border-[#1F2737] p-4">
         <div className="flex items-center justify-between border-b border-[#1F2737] pb-3 mb-3">
-          <h3 className="text-sm font-semibold text-slate-100">八款條款</h3>
+          <h3 className="text-sm font-semibold text-slate-100">注意條款（第一～八款 ＋ 第十三款當沖）</h3>
           <span className="text-[11px] text-slate-400">
             即時風險與近期觸發紀錄
           </span>

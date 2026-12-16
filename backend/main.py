@@ -373,6 +373,25 @@ def _bootstrap_empty_db_in_background() -> None:
     except Exception as exc:
         logger.warning("Background 2026-08-10+ historical backfill skipped: %s", exc)
 
+    # Background 365-day attention & disposition backfill (only if earliest attention is newer than today - 300d)
+    try:
+        from datetime import datetime, timedelta, timezone
+        from sqlalchemy import func, select
+        from backend.crawler.backfill import backfill_365d_attention_and_dispositions
+        from backend.db.database import SessionLocal
+        from backend.db.models import AttentionHistory
+
+        today_tw = datetime.now(timezone(timedelta(hours=8))).date()
+        need_365d = False
+        with SessionLocal() as db:
+            min_att_dt = db.scalar(select(func.min(AttentionHistory.announce_date)))
+            if min_att_dt is None or min_att_dt > (today_tw - timedelta(days=300)):
+                need_365d = True
+        if need_365d:
+            backfill_365d_attention_and_dispositions(days=365)
+    except Exception as exc:
+        logger.warning("Background 365d attention backfill skipped: %s", exc)
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
