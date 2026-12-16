@@ -13,7 +13,7 @@ TZ_TAIPEI = timezone(timedelta(hours=8))
 MONITORED_STRATEGY_TAGS = ("浪子回頭", "日落西山", "柳暗花明")
 COOLDOWN_SECONDS = 300.0
 SUPER_SPIKE_MULTIPLIER = 1.5
-MIN_BASELINE_MATCHES = 5
+MIN_BASELINE_MATCHES = 3
 BASELINE_WINDOW_SIZE = 10
 VOLUME_MULTIPLIER_THRESHOLD = 3.0
 ZSCORE_THRESHOLD = 2.5
@@ -36,6 +36,25 @@ def _normalize_taipei_ts(timestamp: Optional[datetime]) -> datetime:
     if timestamp.tzinfo is None:
         return timestamp.replace(tzinfo=TZ_TAIPEI)
     return timestamp.astimezone(TZ_TAIPEI)
+
+
+def is_prodigal_zone_hit(
+    cum_return_pct: float,
+    daily_change_pct: float,
+    current_price: float = 0.0,
+    limit_down_price: Optional[float] = None,
+) -> bool:
+    """Return True when a disposition stock hits the 浪子回頭 watch zone."""
+    if cum_return_pct <= -10.0 or daily_change_pct <= -9.5:
+        return True
+    if (
+        limit_down_price is not None
+        and limit_down_price > 0
+        and current_price > 0
+        and current_price <= limit_down_price
+    ):
+        return True
+    return False
 
 
 class VolumeSpikeMonitor:
@@ -115,16 +134,20 @@ class VolumeSpikeMonitor:
                 return None
             state.last_cum_volume = int(cum_volume)
 
-            # 09:00 ~ 09:14: record baseline only, do not trigger alert
-            if 900 <= hhmm <= 914:
+            # Exclude 09:00 ~ 09:04 opening call auction from baseline and triggers
+            if 900 <= hhmm <= 904:
+                return None
+
+            # 09:05 ~ 09:09: accumulate baseline only, do not trigger alert
+            if 905 <= hhmm <= 909:
                 state.match_volumes.append(delta_vol)
                 return None
 
-            # Trigger only during 09:15 ~ 13:24
-            if not (915 <= hhmm <= 1324):
+            # Trigger only during 09:10 ~ 13:25
+            if not (910 <= hhmm <= 1325):
                 return None
 
-            # Require at least 5 prior matches before evaluating
+            # Require at least 3 prior matches before evaluating
             if len(state.match_volumes) < MIN_BASELINE_MATCHES:
                 state.match_volumes.append(delta_vol)
                 return None

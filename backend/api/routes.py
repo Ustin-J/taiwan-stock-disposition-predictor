@@ -37,6 +37,7 @@ from backend.db.crud import ensure_active_flags_for_today
 from backend.db.database import get_db
 from backend.db.models import Alert, AttentionHistory, DailyQuote, DispositionHistory
 from backend.engine.alerts_engine import (
+    ALLOWED_ALERT_TYPES,
     _alert_to_dict,
     compute_ma20_pullback,
     count_business_days,
@@ -404,7 +405,7 @@ def _compute_dispositions_payload(
             and current_price > 0
         ):
             spike_strategy_tags: list[str] = []
-            if cum_ret <= -10.0:
+            if cum_ret <= -10.0 or daily_change_pct <= -9.5:
                 spike_strategy_tags.append("浪子回頭")
             if cum_ret <= -20.0:
                 spike_strategy_tags.append("日落西山")
@@ -839,8 +840,16 @@ def get_alerts(
     limit: int = Query(50, ge=1, le=200),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    unread_count = db.scalar(select(func.count(Alert.id)).where(Alert.is_read.is_(False))) or 0
-    stmt = select(Alert)
+    unread_count = (
+        db.scalar(
+            select(func.count(Alert.id)).where(
+                Alert.is_read.is_(False),
+                Alert.alert_type.in_(ALLOWED_ALERT_TYPES),
+            )
+        )
+        or 0
+    )
+    stmt = select(Alert).where(Alert.alert_type.in_(ALLOWED_ALERT_TYPES))
     if unread_only:
         stmt = stmt.where(Alert.is_read.is_(False))
     stmt = stmt.order_by(desc(Alert.triggered_at), desc(Alert.id)).limit(limit)
@@ -860,7 +869,15 @@ def mark_alert_read(alert_id: int, db: Session = Depends(get_db)) -> dict[str, A
     if not alert.is_read:
         alert.is_read = True
         db.commit()
-    unread_count = db.scalar(select(func.count(Alert.id)).where(Alert.is_read.is_(False))) or 0
+    unread_count = (
+        db.scalar(
+            select(func.count(Alert.id)).where(
+                Alert.is_read.is_(False),
+                Alert.alert_type.in_(ALLOWED_ALERT_TYPES),
+            )
+        )
+        or 0
+    )
     return {
         "id": alert.id,
         "is_read": True,

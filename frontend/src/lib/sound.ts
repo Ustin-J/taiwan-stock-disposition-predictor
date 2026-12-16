@@ -5,11 +5,13 @@ const SEEN_EVENTS_STORAGE_KEY = "tw_disp_seen_events_v1";
 const SEEN_RETENTION_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 
 const INTRADAY_VOICE_ALERT_TYPES = new Set<string>([
+  "STRATEGY_SIGNAL",
   "VOLUME_SPIKE",
   "SUNSET_DROP",
   "PRODIGAL_RETURN",
   "MA20_PULLBACK",
   "COMEBACK",
+  "PREDICTION_REACHED",
   "TINGPAI_REACHED",
   "BUY_SIGNAL",
   "SELL_SIGNAL",
@@ -224,6 +226,10 @@ export function buildAlertSpeechText(alert: AlertItem): string {
       return `${alert.stock_name}，${zhCode}，柳暗花明`;
     case "COMEBACK":
       return `${alert.stock_name}，${zhCode}，東山再起`;
+    case "PREDICTION_REACHED":
+      return `${alert.stock_name}，${zhCode}，盤中達到注意預測目標`;
+    case "STRATEGY_SIGNAL":
+      return `${alert.stock_name}，${zhCode}，觸發策略訊號`;
     case "TINGPAI_REACHED":
       return `${alert.stock_name}，${zhCode}，盤中達到處置門檻`;
     default:

@@ -81,12 +81,47 @@ const TABS: { id: ActiveTab; label: string; icon: React.ReactNode }[] = [
   },
 ];
 
+type AlertCategoryFilter = "ALL" | "STRATEGY" | "DISPOSITION" | "REACHED" | "SPIKE";
+
+const ALERT_CATEGORY_TYPES: Record<Exclude<AlertCategoryFilter, "ALL">, ReadonlySet<string>> = {
+  STRATEGY: new Set([
+    "STRATEGY_SIGNAL",
+    "PRODIGAL_RETURN",
+    "SUNSET_DROP",
+    "MA20_PULLBACK",
+    "COMEBACK",
+  ]),
+  DISPOSITION: new Set(["OFFICIAL_DISPOSITION"]),
+  REACHED: new Set(["PREDICTION_REACHED", "TINGPAI_REACHED"]),
+  SPIKE: new Set(["VOLUME_SPIKE"]),
+};
+
+const ALERT_FILTER_PILLS: { id: AlertCategoryFilter; label: string }[] = [
+  { id: "ALL", label: "全部" },
+  { id: "STRATEGY", label: "四大策略" },
+  { id: "DISPOSITION", label: "確定處置" },
+  { id: "REACHED", label: "盤中達標" },
+  { id: "SPIKE", label: "爆量監控" },
+];
+
+function isAllowedAlertType(alertType: string): boolean {
+  if (alertType === "OFFICIAL_ATTENTION") return false;
+  return (
+    ALERT_CATEGORY_TYPES.STRATEGY.has(alertType) ||
+    ALERT_CATEGORY_TYPES.DISPOSITION.has(alertType) ||
+    ALERT_CATEGORY_TYPES.REACHED.has(alertType) ||
+    ALERT_CATEGORY_TYPES.SPIKE.has(alertType)
+  );
+}
+
 function getAlertBadgeStyle(alertType: string) {
   switch (alertType) {
     case "OFFICIAL_DISPOSITION":
       return "bg-red-600/25 text-red-300 border-red-500/50";
-    case "OFFICIAL_ATTENTION":
-      return "bg-amber-500/15 text-amber-300 border-amber-500/35";
+    case "PREDICTION_REACHED":
+      return "bg-rose-500/20 text-amber-300 border-red-500/60";
+    case "STRATEGY_SIGNAL":
+      return "bg-emerald-500/15 text-emerald-300 border-emerald-500/35";
     case "VOLUME_SPIKE":
       return "bg-orange-500/20 text-orange-300 border-orange-400/50";
     case "SUNSET_DROP":
@@ -140,7 +175,14 @@ export function TopNav({
   doubleBladeStrictCount = 0,
 }: TopNavProps) {
   const [notifOpen, setNotifOpen] = useState(false);
+  const [alertFilter, setAlertFilter] = useState<AlertCategoryFilter>("ALL");
   const dropdownRef = useRef<HTMLDivElement>(null);
+
+  const allowedAlerts = alerts.filter((alert) => isAllowedAlertType(alert.alert_type));
+  const filteredAlerts =
+    alertFilter === "ALL"
+      ? allowedAlerts
+      : allowedAlerts.filter((alert) => ALERT_CATEGORY_TYPES[alertFilter].has(alert.alert_type));
 
   useEffect(() => {
     function handleClickOutside(e: MouseEvent) {
@@ -346,13 +388,33 @@ export function TopNav({
                     </div>
                   </div>
 
+                  <div className="flex flex-wrap items-center gap-1.5 px-4 py-2 border-b border-[#1F2737] bg-[#131822]">
+                    {ALERT_FILTER_PILLS.map((pill) => {
+                      const isActive = alertFilter === pill.id;
+                      return (
+                        <button
+                          key={pill.id}
+                          type="button"
+                          onClick={() => setAlertFilter(pill.id)}
+                          className={`px-2 py-0.5 rounded-full text-[11px] font-medium border transition-colors cursor-pointer ${
+                            isActive
+                              ? "bg-amber-500/20 text-amber-300 border-amber-500/40"
+                              : "bg-[#12161F] text-slate-400 border-[#263145] hover:text-slate-200 hover:border-slate-500"
+                          }`}
+                        >
+                          {pill.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
                   <div className="overflow-y-auto divide-y divide-[#1F2737]">
-                    {alerts.length === 0 ? (
+                    {filteredAlerts.length === 0 ? (
                       <div className="py-10 text-center text-xs text-slate-500">
                         目前尚無策略警示通知
                       </div>
                     ) : (
-                      alerts.map((alert) => (
+                      filteredAlerts.map((alert) => (
                         <div
                           key={alert.id}
                           className={`px-4 py-3 transition-colors ${

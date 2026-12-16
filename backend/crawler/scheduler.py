@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import logging
+import threading
 from datetime import date, datetime, timedelta
 from typing import Any, Optional
 
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
+from apscheduler.triggers.interval import IntervalTrigger
 from sqlalchemy.orm import Session
 
 from backend.crawler.backfill import (
@@ -27,6 +29,7 @@ from backend.db.database import SessionLocal
 logger = logging.getLogger(__name__)
 
 _scheduler: Optional[BackgroundScheduler] = None
+_intraday_monitor_lock = threading.Lock()
 
 
 def run_daily_sync(
@@ -132,6 +135,7 @@ def run_announcement_sync(
 
         refresh_disposition_active_flags(session, eff_date)
         populate_disposition_base_prices(session)
+        _try_cleanup_disallowed_alerts(session)
         new_alerts = evaluate_all_alerts(session)
 
         sync_ts = datetime.now(TAIPEI_TZ).isoformat()
@@ -240,6 +244,197 @@ def sync_missing_recent_quotes(db: Session, lookback_weekdays: int = 3) -> int:
         compute_all_indicators(db)
         logger.info("Synced missing recent daily_quotes: %d rows.", total_saved)
     return total_saved
+
+
+def _try_cleanup_disallowed_alerts(session: Session) -> None:
+    """Clean up disallowed alerts if the helper is available."""
+    try:
+        from backend.engine.alerts_engine import cleanup_disallowed_alerts
+    except ImportError:
+        return
+    try:
+        cleanup_disallowed_alerts(session)
+    except Exception as exc:
+        logger.warning("cleanup_disallowed_alerts failed: %s", exc)
+
+
+def run_intraday_disposition_and_prediction_monitor() -> None:
+    """Poll active dispositions & predictions every 10s during Taiwan market hours (09:00-13:31)."""
+    now_tw = datetime.now(TAIPEI_TZ)
+    hhmm = now_tw.hour * 100 + now_tw.minute
+    if now_tw.weekday() >= 5 or not (900 <= hhmm <= 1331):
+        return
+
+    if not _intraday_monitor_lock.acquire(blocking=False):
+        return
+
+    try:
+        from sqlalchemy import select
+
+        from backend.crawler.realtime import fetch_realtime_quotes
+        from backend.db.models import Alert, DailyQuote, DispositionHistory
+        from backend.engine.alerts_engine import compute_ma20_pullback, evaluate_all_alerts
+        from backend.services.volume_spike_monitor import (
+            is_prodigal_zone_hit,
+            volume_spike_monitor,
+        )
+
+        today_tw = now_tw.date()
+        with SessionLocal() as session:
+            active_disps = list(
+                session.scalars(
+                    select(DispositionHistory)
+                    .where(
+                        DispositionHistory.start_date <= today_tw,
+                        DispositionHistory.end_date >= today_tw,
+                    )
+                    .order_by(
+                        DispositionHistory.start_date.asc(),
+                        DispositionHistory.announce_date.asc(),
+                    )
+                ).all()
+            )
+            disp_by_id: dict[str, DispositionHistory] = {d.stock_id: d for d in active_disps}
+
+            realtime_overrides: dict[str, dict[str, Any]] = {}
+            if disp_by_id:
+                market_map = {sid: d.market for sid, d in disp_by_id.items()}
+                quotes = fetch_realtime_quotes(list(disp_by_id.keys()), market_map)
+                realtime_overrides = {
+                    q["stock_id"]: q for q in quotes if q.get("stock_id")
+                }
+
+                quote_cutoff = today_tw - timedelta(days=45)
+                recent_quotes = list(
+                    session.scalars(
+                        select(DailyQuote)
+                        .where(
+                            DailyQuote.stock_id.in_(list(disp_by_id.keys())),
+                            DailyQuote.trade_date >= quote_cutoff,
+                        )
+                        .order_by(DailyQuote.trade_date.asc())
+                    ).all()
+                )
+                quotes_by_stock: dict[str, list[DailyQuote]] = {}
+                for dq in recent_quotes:
+                    quotes_by_stock.setdefault(dq.stock_id, []).append(dq)
+
+                spike_alerts_created = False
+                for stock_id, disp in disp_by_id.items():
+                    rt_q = realtime_overrides.get(stock_id)
+                    if rt_q is None or rt_q.get("quote_date") != today_tw.isoformat():
+                        continue
+                    current_price = float(rt_q.get("price") or 0.0)
+                    volume_lots = int(rt_q.get("volume_lots") or 0)
+                    if current_price <= 0 or volume_lots <= 0:
+                        continue
+
+                    daily_change_pct = float(
+                        rt_q.get("change_pct") if rt_q.get("change_pct") is not None else 0.0
+                    )
+                    base_price = float(disp.base_close_price or 0.0)
+                    cum_ret = (
+                        round(((current_price - base_price) / base_price) * 100.0, 2)
+                        if base_price > 0
+                        else 0.0
+                    )
+                    limit_down_raw = rt_q.get("limit_down_price")
+                    limit_down_price = (
+                        float(limit_down_raw) if limit_down_raw is not None else None
+                    )
+
+                    stock_quotes = quotes_by_stock.get(stock_id, [])
+                    latest_q = stock_quotes[-1] if stock_quotes else None
+                    rt_low = rt_q.get("low")
+                    eff_low = (
+                        float(rt_low)
+                        if rt_low is not None and float(rt_low) > 0
+                        else (
+                            float(latest_q.low)
+                            if latest_q
+                            and latest_q.trade_date == today_tw
+                            and latest_q.low
+                            and float(latest_q.low) > 0
+                            else None
+                        )
+                    )
+                    _, _, is_ma20_pullback = compute_ma20_pullback(
+                        stock_quotes,
+                        current_price,
+                        effective_quote_date=today_tw,
+                        intraday_low=eff_low,
+                    )
+
+                    spike_strategy_tags: list[str] = []
+                    if is_prodigal_zone_hit(
+                        cum_ret,
+                        daily_change_pct,
+                        current_price=current_price,
+                        limit_down_price=limit_down_price,
+                    ):
+                        spike_strategy_tags.append("浪子回頭")
+                    if cum_ret <= -20.0:
+                        spike_strategy_tags.append("日落西山")
+                    if is_ma20_pullback:
+                        spike_strategy_tags.append("柳暗花明")
+
+                    if not spike_strategy_tags:
+                        continue
+
+                    spike_event = volume_spike_monitor.on_quote_tick(
+                        stock_id=stock_id,
+                        stock_name=disp.stock_name,
+                        strategy_tags=spike_strategy_tags,
+                        price=current_price,
+                        change_pct=daily_change_pct,
+                        cum_volume=volume_lots,
+                        day_low=eff_low,
+                        timestamp=now_tw,
+                        market=disp.market,
+                    )
+                    if spike_event:
+                        session.add(
+                            Alert(
+                                stock_id=spike_event["stock_id"],
+                                stock_name=spike_event["stock_name"],
+                                market=spike_event["market"],
+                                alert_type="VOLUME_SPIKE",
+                                severity="CRITICAL",
+                                title=spike_event["title"],
+                                message=spike_event["message"],
+                                trigger_value=float(spike_event["delta_vol"]),
+                                threshold_value=round(
+                                    float(spike_event["mean_vol"]) * 3.0, 2
+                                ),
+                                trigger_date=today_tw,
+                                triggered_at=spike_event["triggered_at"],
+                                is_read=False,
+                                metadata_json={
+                                    "event_key": spike_event["event_key"],
+                                    "event_date": today_tw.isoformat(),
+                                    "silent": False,
+                                    "voice_enabled": True,
+                                    "speech_text": spike_event["speech_text"],
+                                    "spike_type": spike_event["spike_type"],
+                                    "strategy_tags": spike_event["strategy_tags"],
+                                    "delta_vol": spike_event["delta_vol"],
+                                    "mean_vol": spike_event["mean_vol"],
+                                    "ratio": spike_event["ratio"],
+                                    "z_score": spike_event["z_score"],
+                                    "amount_wan": spike_event["amount_wan"],
+                                },
+                            )
+                        )
+                        spike_alerts_created = True
+
+                if spike_alerts_created:
+                    session.commit()
+
+            evaluate_all_alerts(session, realtime_overrides=realtime_overrides)
+    except Exception as exc:
+        logger.warning("Intraday 10s monitor error: %s", exc)
+    finally:
+        _intraday_monitor_lock.release()
 
 
 def start_scheduler() -> BackgroundScheduler:
@@ -358,6 +553,17 @@ def start_scheduler() -> BackgroundScheduler:
         name="Issued Shares Post-Market Refresh (18:30 Asia/Taipei)",
         replace_existing=True,
     )
+    scheduler.add_job(
+        run_intraday_disposition_and_prediction_monitor,
+        trigger=IntervalTrigger(seconds=10, timezone="Asia/Taipei"),
+        id="intraday_10s_monitor",
+        name="Intraday 10s Disposition & Prediction Monitor (09:00-13:31 Asia/Taipei)",
+        max_instances=1,
+        coalesce=True,
+        replace_existing=True,
+    )
+    with SessionLocal() as session:
+        _try_cleanup_disallowed_alerts(session)
     scheduler.start()
     _scheduler = scheduler
     logger.info("APScheduler started (14:30 daily sync + 17:00-21:00 5-min announcement poll).")
