@@ -45,21 +45,21 @@ interface IndicatorOption {
 
 const INDICATOR_OPTIONS: IndicatorOption[] = [
   { key: "VOL_MA50", label: "成交量 (含50MA均量)", shortLabel: "成交量" },
-  { key: "FOREIGN", label: "外資", shortLabel: "外資", dailyOnly: true },
-  { key: "TRUST", label: "投信", shortLabel: "投信", dailyOnly: true },
+  { key: "FOREIGN", label: "外資", shortLabel: "外資", dailyOnly: true, aliases: ["INSTITUTIONAL"] },
+  { key: "TRUST", label: "投信", shortLabel: "投信", dailyOnly: true, aliases: ["INSTITUTIONAL"] },
   {
     key: "DEALER",
     label: "自營商",
     shortLabel: "自營商",
     dailyOnly: true,
-    aliases: ["DEALER_TOTAL"],
+    aliases: ["DEALER_TOTAL", "INSTITUTIONAL"],
   },
-  { key: "DEALER_HEDGE", label: "自營商(避險)", shortLabel: "自營(避)", dailyOnly: true },
-  { key: "DEALER_SELF", label: "自營商(自有)", shortLabel: "自營(自)", dailyOnly: true },
-  { key: "THREE_INST", label: "三大法人", shortLabel: "三大法人", dailyOnly: true },
+  { key: "DEALER_HEDGE", label: "自營商(避險)", shortLabel: "自營(避)", dailyOnly: true, aliases: ["INSTITUTIONAL"] },
+  { key: "DEALER_SELF", label: "自營商(自有)", shortLabel: "自營(自)", dailyOnly: true, aliases: ["INSTITUTIONAL"] },
+  { key: "THREE_INST", label: "三大法人", shortLabel: "三大法人", dailyOnly: true, aliases: ["INSTITUTIONAL"] },
   { key: "MARGIN", label: "融資", shortLabel: "融資", dailyOnly: true },
-  { key: "SHORT", label: "融券", shortLabel: "融券", dailyOnly: true },
-  { key: "SHORT_MARGIN_RATIO", label: "券資比", shortLabel: "券資比", dailyOnly: true },
+  { key: "SHORT", label: "融券", shortLabel: "融券", dailyOnly: true, aliases: ["MARGIN"] },
+  { key: "SHORT_MARGIN_RATIO", label: "券資比", shortLabel: "券資比", dailyOnly: true, aliases: ["MARGIN"] },
   {
     key: "SBL_SHORT_SELL",
     label: "借券賣",
@@ -241,6 +241,101 @@ function createDualScaleDraw<D extends Record<string, number | undefined>>(
           started = false;
           continue;
         }
+        const x = xAxis.convertToPixel(i);
+        const y = span > 0 ? padTop + ((maxLine - lv) / span) * usableH : midY;
+        if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+        if (!started) {
+          ctx.moveTo(x, y);
+          started = true;
+        } else {
+          ctx.lineTo(x, y);
+        }
+      }
+      ctx.stroke();
+    }
+
+    ctx.restore();
+    return true;
+  };
+}
+
+function createBottomBarDualDraw<D extends Record<string, number | undefined>>(
+  barKey: keyof D & string,
+  lineKey: keyof D & string,
+  lineColor: string
+) {
+  return ({
+    ctx,
+    chart,
+    indicator,
+    bounding,
+    xAxis,
+  }: import("klinecharts").IndicatorDrawParams<D, unknown, unknown>): boolean => {
+    const result = indicator.result;
+    if (!result || result.length === 0) return true;
+    const range = chart.getVisibleRange();
+    const from = Math.max(0, Math.floor(range?.from ?? Math.max(0, result.length - 120)));
+    const to = Math.min(result.length - 1, Math.ceil(range?.to ?? result.length - 1));
+    if (to < from) return true;
+
+    let maxBar = 0;
+    let minLine = Infinity;
+    let maxLine = -Infinity;
+    for (let i = from; i <= to; i += 1) {
+      const row = result[i];
+      if (!row) continue;
+      const bv = row[barKey];
+      if (typeof bv === "number" && Number.isFinite(bv) && bv > maxBar) {
+        maxBar = bv;
+      }
+      const lv = row[lineKey];
+      if (typeof lv === "number" && Number.isFinite(lv)) {
+        if (lv < minLine) minLine = lv;
+        if (lv > maxLine) maxLine = lv;
+      }
+    }
+
+    const { height, width } = bounding;
+    const headerReserve = 24;
+    const drawTop = headerReserve;
+    const drawHeight = Math.max(20, height - headerReserve);
+    const yBottom = height - 2;
+    const maxBarHeight = Math.max(10, drawHeight * 0.52);
+    const bs = chart.getBarSpace() as unknown as number | { bar?: number };
+    const rawBarW = typeof bs === "number" ? bs : (bs?.bar ?? 6);
+    const barW = Math.max(2, Math.floor((Number.isFinite(rawBarW) ? rawBarW : 6) * 0.65));
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, 0, width, height);
+    ctx.clip();
+
+    // Mode B: Non-negative bars anchored at pane bottom, max ~52% height
+    if (maxBar > 0) {
+      ctx.fillStyle = "rgba(239, 68, 68, 0.55)";
+      for (let i = from; i <= to; i += 1) {
+        const bv = result[i]?.[barKey];
+        if (typeof bv !== "number" || !Number.isFinite(bv) || bv <= 0) continue;
+        const x = xAxis.convertToPixel(i);
+        if (!Number.isFinite(x)) continue;
+        const h = Math.max(1.5, (bv / maxBar) * maxBarHeight);
+        ctx.fillRect(x - barW / 2, yBottom - h, barW, h);
+      }
+    }
+
+    // Independent line mapped cleanly across drawHeight (bridging rare single-day gaps)
+    if (minLine !== Infinity && maxLine !== -Infinity) {
+      const padTop = drawTop + drawHeight * 0.1;
+      const usableH = Math.max(10, drawHeight * 0.8);
+      const midY = drawTop + drawHeight / 2;
+      const span = maxLine - minLine;
+      ctx.strokeStyle = lineColor;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      let started = false;
+      for (let i = from; i <= to; i += 1) {
+        const lv = result[i]?.[lineKey];
+        if (typeof lv !== "number" || !Number.isFinite(lv)) continue;
         const x = xAxis.convertToPixel(i);
         const y = span > 0 ? padTop + ((maxLine - lv) / span) * usableH : midY;
         if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
@@ -731,7 +826,7 @@ function ensureStockCustomIndicatorsRegistered(
         styles: () => ({ color: "#FB923C", size: 1.5, style: "solid" }),
       },
     ],
-    draw: createDualScaleDraw<{ sell?: number; balance?: number }>("sell", "balance", "#FB923C"),
+    draw: createBottomBarDualDraw<{ sell?: number; balance?: number }>("sell", "balance", "#FB923C"),
     calc: (dataList) =>
       dataList.map((d) => ({
         sell: typeof d.sbl_short_sell === "number" ? d.sbl_short_sell : undefined,
@@ -753,7 +848,7 @@ function ensureStockCustomIndicatorsRegistered(
         styles: () => ({ color: "#EC4899", size: 1.5, style: "solid" }),
       },
     ],
-    draw: createDualScaleDraw<{ lots?: number; ratio?: number }>("lots", "ratio", "#EC4899"),
+    draw: createBottomBarDualDraw<{ lots?: number; ratio?: number }>("lots", "ratio", "#EC4899"),
     calc: (dataList) =>
       dataList.map((d) => ({
         lots: typeof d.day_trade_lots === "number" ? d.day_trade_lots : undefined,

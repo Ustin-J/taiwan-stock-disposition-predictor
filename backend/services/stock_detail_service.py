@@ -62,6 +62,33 @@ _CN_CLAUSE_NUM = {
 }
 
 
+def _clean_reason_text(text: Optional[str]) -> str:
+    if not text:
+        return ""
+    cleaned = re.sub(r"<br\s*/?>", "；", str(text), flags=re.IGNORECASE)
+    cleaned = re.sub(r"<[^>]+>", "", cleaned)
+    cleaned = re.sub(r"[；;\s]{2,}", "；", cleaned).strip("； \t\r\n")
+    return cleaned
+
+
+def _extract_all_clause_codes(row: AttentionHistory) -> list[int]:
+    """Extract all matching clause numbers (1..8) from an AttentionHistory record."""
+    found: list[int] = []
+    if row.clause_code is not None and 1 <= int(row.clause_code) <= 8:
+        found.append(int(row.clause_code))
+    text = f"{row.clause or ''} {row.reason or ''}"
+    for m in re.findall(r"第([一二三四五六七八1-8])款", text):
+        num = _CN_CLAUSE_NUM.get(m) or (int(m) if m.isdigit() else None)
+        if num is not None and 1 <= num <= 8 and num not in found:
+            found.append(num)
+    if (
+        (row.clause_code == 13 or "第十三款" in text or "當日沖銷" in text or "當沖" in text)
+        and 6 not in found
+    ):
+        found.append(6)
+    return found
+
+
 def _resolve_stock_meta(db: Session, stock_id: str) -> dict[str, Any]:
     """Resolve stock_name and market from local DB tables."""
     sid = stock_id.strip()
@@ -420,21 +447,33 @@ def _fetch_finmind_dataset(
     headers = dict(YAHOO_HEADERS)
     if token:
         headers["Authorization"] = f"Bearer {token}"
-    try:
-        resp = requests.get(
-            FINMIND_DATA_URL,
-            params=params,
-            headers=headers,
-            timeout=12.0,
-        )
-        if resp.status_code != 200:
+    for attempt in range(3):
+        try:
+            resp = requests.get(
+                FINMIND_DATA_URL,
+                params=params,
+                headers=headers,
+                timeout=12.0,
+            )
+            if resp.status_code == 400 or resp.status_code == 402:
+                return []
+            if resp.status_code == 429 or resp.status_code >= 500:
+                if attempt < 2:
+                    pytime.sleep(0.5 * (attempt + 1))
+                    continue
+                return []
+            if resp.status_code != 200:
+                return []
+            payload = resp.json()
+            if isinstance(payload, dict) and payload.get("status") == 200:
+                rows = payload.get("data")
+                return rows if isinstance(rows, list) else []
             return []
-        payload = resp.json()
-        if isinstance(payload, dict) and payload.get("status") == 200:
-            rows = payload.get("data")
-            return rows if isinstance(rows, list) else []
-    except Exception as exc:
-        logger.debug("FinMind %s fetch failed for %s: %s", dataset, stock_id, exc)
+        except Exception as exc:
+            if attempt < 2:
+                pytime.sleep(0.4 * (attempt + 1))
+                continue
+            logger.debug("FinMind %s fetch failed for %s: %s", dataset, stock_id, exc)
     return []
 
 
@@ -456,14 +495,24 @@ def _sync_stock_chips_1y(
     start_str = start_dt.isoformat()
     end_str = today_tw.isoformat()
 
-    # Skip network sync if DB already has recent >= 150 rows within last 3 days
-    recent_count = db.scalars(
-        select(StockDailyChips.trade_date).where(
+    # Skip network sync only if DB already has recent >= 150 rows AND institutional/margin populated
+    recent_rows = db.execute(
+        select(
+            StockDailyChips.trade_date,
+            StockDailyChips.foreign,
+            StockDailyChips.margin_balance,
+        ).where(
             StockDailyChips.stock_id == sid,
             StockDailyChips.trade_date >= start_dt,
         )
     ).all()
-    if recent_count and max(recent_count) >= today_tw - timedelta(days=3) and len(recent_count) >= 150:
+    if (
+        recent_rows
+        and max(r[0] for r in recent_rows) >= today_tw - timedelta(days=3)
+        and len(recent_rows) >= 150
+        and any(r[1] is not None for r in recent_rows[-10:])
+        and any(r[2] is not None for r in recent_rows[-10:])
+    ):
         with _CHIPS_SYNC_LOCK:
             _CHIPS_SYNC_CACHE[sid] = now_m
         return
@@ -472,11 +521,10 @@ def _sync_stock_chips_1y(
         "TaiwanStockInstitutionalInvestorsBuySell",
         "TaiwanStockMarginPurchaseShortSale",
         "TaiwanStockDayTrading",
-        "TaiwanStockHoldingSharesPer",
         "TaiwanStockSecuritiesLending",
     ]
     results: dict[str, list[dict[str, Any]]] = {}
-    with ThreadPoolExecutor(max_workers=5, thread_name_prefix="finmind") as pool:
+    with ThreadPoolExecutor(max_workers=2, thread_name_prefix="finmind") as pool:
         futs = {
             pool.submit(_fetch_finmind_dataset, ds, sid, start_str, end_str): ds
             for ds in datasets
@@ -838,7 +886,7 @@ def get_stock_kline_payload(
             "date": r.announce_date.isoformat(),
             "clause": r.clause,
             "clause_code": _extract_clause_code(r),
-            "reason": r.reason,
+            "reason": _clean_reason_text(r.reason),
             "is_red": bool(r.clause_code == 1 or "第一款" in (r.reason or "")),
         }
         for r in att_rows
@@ -856,7 +904,7 @@ def get_stock_kline_payload(
             "total_days": d.total_days,
             "matching_interval_min": d.matching_interval_min,
             "offense_type": d.offense_type,
-            "reason": d.reason,
+            "reason": _clean_reason_text(d.reason),
             "is_active": bool(d.start_date <= today_tw <= d.end_date),
         }
         for d in disp_rows
@@ -935,32 +983,50 @@ def get_stock_attention_monitor_payload(db: Session, stock_id: str) -> dict[str,
         ).all()
     )
 
-    date_map: dict[date, AttentionHistory] = {}
+    all_date_map: dict[date, AttentionHistory] = {}
+    streak_date_map: dict[date, AttentionHistory] = {}
     clause_latest: dict[int, AttentionHistory] = {}
 
-    for row in att_rows:
-        if not _is_clause_1_to_8(row):
-            continue
-        if latest_disp_start is not None and row.announce_date < latest_disp_start:
-            continue
-        if row.announce_date not in date_map:
-            date_map[row.announce_date] = row
-        c_code = _extract_clause_code(row)
-        if c_code is not None and c_code not in clause_latest:
-            clause_latest[c_code] = row
+    is_active_disp = (
+        db.scalar(
+            select(DispositionHistory.id)
+            .where(
+                DispositionHistory.stock_id == sid,
+                DispositionHistory.start_date <= today_tw,
+                DispositionHistory.end_date >= today_tw,
+            )
+            .limit(1)
+        )
+        is not None
+    )
 
-    distinct_10d = sum(1 for d in date_map if d in win_10d_dates)
+    for row in att_rows:
+        matched_codes = _extract_all_clause_codes(row)
+        if not (_is_clause_1_to_8(row) or matched_codes):
+            continue
+        # 10日內、30日內與八款條款永遠保留近30個營業日真實紀錄（不可因正在處置中就清空歸零）
+        if row.announce_date not in all_date_map:
+            all_date_map[row.announce_date] = row
+        for c_code in matched_codes:
+            if c_code not in clause_latest:
+                clause_latest[c_code] = row
+        # 連續天數進度：未處置時只計最新一次處置起算；處置中則依實際未中斷日計算
+        if is_active_disp or latest_disp_start is None or row.announce_date >= latest_disp_start:
+            if row.announce_date not in streak_date_map:
+                streak_date_map[row.announce_date] = row
+
+    distinct_10d = sum(1 for d in all_date_map if d in win_10d_dates)
     distinct_30d = (
-        sum(1 for d in date_map if d in win_30d_dates)
+        sum(1 for d in all_date_map if d in win_30d_dates)
         if win_30d_dates is not None
-        else len(date_map)
+        else len(all_date_map)
     )
 
     streak = 0
     clause1_streak = 0
     start_idx = len(cal_dates) - 1
-    if cal_dates[start_idx] not in date_map:
-        if start_idx >= 1 and cal_dates[start_idx - 1] in date_map:
+    if cal_dates[start_idx] not in streak_date_map:
+        if start_idx >= 1 and cal_dates[start_idx - 1] in streak_date_map:
             start_idx -= 1
         else:
             start_idx = -1
@@ -968,13 +1034,13 @@ def get_stock_attention_monitor_payload(db: Session, stock_id: str) -> dict[str,
     if start_idx >= 0:
         for idx in range(start_idx, -1, -1):
             d = cal_dates[idx]
-            if d in date_map:
+            if d in streak_date_map:
                 streak += 1
             else:
                 break
         for idx in range(start_idx, -1, -1):
             d = cal_dates[idx]
-            rec = date_map.get(d)
+            rec = streak_date_map.get(d)
             if rec is not None and (rec.clause_code == 1 or "第一款" in (rec.reason or "")):
                 clause1_streak += 1
             else:
@@ -1001,7 +1067,7 @@ def get_stock_attention_monitor_payload(db: Session, stock_id: str) -> dict[str,
                     "title": title,
                     "status": "triggered",
                     "status_label": "已觸發",
-                    "detail_text": rec.reason,
+                    "detail_text": _clean_reason_text(rec.reason) or "達公布注意交易資訊標準",
                     "last_triggered_date": rec.announce_date.isoformat(),
                 }
             )
@@ -1012,7 +1078,7 @@ def get_stock_attention_monitor_payload(db: Session, stock_id: str) -> dict[str,
                     "title": title,
                     "status": "warning",
                     "status_label": "近30日曾觸發",
-                    "detail_text": rec.reason,
+                    "detail_text": _clean_reason_text(rec.reason) or "達公布注意交易資訊標準",
                     "last_triggered_date": rec.announce_date.isoformat(),
                 }
             )
