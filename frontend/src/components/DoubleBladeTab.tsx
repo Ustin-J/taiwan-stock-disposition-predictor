@@ -41,6 +41,7 @@ import type {
 interface DoubleBladeTabProps {
   onDataSourceChange: (source: DataSourceMode) => void;
   onStrictCountChange?: (count: number) => void;
+  onSelectStock?: (stockId: string) => void;
 }
 
 const CONTRACT_SHARES = 2000; // 1 口股期 = 2,000 股（2 張）
@@ -156,6 +157,7 @@ function RatioChartTooltip({ active, payload }: CustomTooltipProps) {
 export function DoubleBladeTab({
   onDataSourceChange,
   onStrictCountChange,
+  onSelectStock,
 }: DoubleBladeTabProps) {
   const [strictOnly, setStrictOnly] = useState<boolean>(true);
   const [pairs, setPairs] = useState<DoubleBladePairItem[]>([]);
@@ -455,14 +457,29 @@ export function DoubleBladeTab({
                       }`}
                     >
                       {/* 多方 */}
-                      <td className="py-3 px-3">
+                      <td
+                        className="py-3 px-3"
+                        onDoubleClick={(e) => {
+                          e.stopPropagation();
+                          onSelectStock?.(pair.long_id);
+                        }}
+                      >
                         <div className="flex items-center gap-1.5 flex-wrap">
-                          <span className="font-mono font-bold text-slate-100">
-                            {pair.long_id}
-                          </span>
-                          <span className="text-slate-200 font-medium">
-                            {pair.long_name}
-                          </span>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onSelectStock?.(pair.long_id);
+                            }}
+                            className="inline-flex items-center gap-1.5 text-left group cursor-pointer"
+                          >
+                            <span className="font-mono font-bold text-slate-100 group-hover:text-amber-300 transition-colors">
+                              {pair.long_id}
+                            </span>
+                            <span className="text-slate-200 font-medium group-hover:text-amber-300 transition-colors">
+                              {pair.long_name}
+                            </span>
+                          </button>
                           <FuturesBadge hasFutures={pair.long_has_futures} />
                         </div>
                         <div className="mt-1 flex items-center gap-2 flex-wrap">
@@ -483,14 +500,29 @@ export function DoubleBladeTab({
                       </td>
 
                       {/* 空方 */}
-                      <td className="py-3 px-3">
+                      <td
+                        className="py-3 px-3"
+                        onDoubleClick={(e) => {
+                          e.stopPropagation();
+                          onSelectStock?.(pair.short_id);
+                        }}
+                      >
                         <div className="flex items-center gap-1.5 flex-wrap">
-                          <span className="font-mono font-bold text-slate-100">
-                            {pair.short_id}
-                          </span>
-                          <span className="text-slate-200 font-medium">
-                            {pair.short_name}
-                          </span>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onSelectStock?.(pair.short_id);
+                            }}
+                            className="inline-flex items-center gap-1.5 text-left group cursor-pointer"
+                          >
+                            <span className="font-mono font-bold text-slate-100 group-hover:text-amber-300 transition-colors">
+                              {pair.short_id}
+                            </span>
+                            <span className="text-slate-200 font-medium group-hover:text-amber-300 transition-colors">
+                              {pair.short_name}
+                            </span>
+                          </button>
                           <FuturesBadge hasFutures={pair.short_has_futures} />
                         </div>
                         <div className="mt-1 flex items-center gap-2 flex-wrap">
@@ -657,7 +689,10 @@ export function DoubleBladeTab({
           {/* 多空雙方處置狀態對照卡 + 核心指標卡 */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
             {/* 多方卡 */}
-            <div className="lg:col-span-4 rounded-xl bg-[#12161F] border border-[#1F2737] p-4 space-y-2.5">
+            <div
+              onDoubleClick={() => onSelectStock?.(detail.long_stock.stock_id)}
+              className="lg:col-span-4 rounded-xl bg-[#12161F] border border-[#1F2737] p-4 space-y-2.5"
+            >
               <div className="flex items-center justify-between">
                 <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-red-500/15 text-red-300 border border-red-500/30">
                   多方（主股）
@@ -669,12 +704,18 @@ export function DoubleBladeTab({
               </div>
               <div className="flex items-baseline justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <span className="text-lg font-bold font-mono text-slate-100">
-                    {detail.long_stock.stock_id}
-                  </span>
-                  <span className="text-base font-semibold text-slate-200">
-                    {detail.long_stock.stock_name}
-                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onSelectStock?.(detail.long_stock.stock_id)}
+                    className="inline-flex items-center gap-2 text-left group cursor-pointer"
+                  >
+                    <span className="text-lg font-bold font-mono text-slate-100 group-hover:text-amber-300 transition-colors">
+                      {detail.long_stock.stock_id}
+                    </span>
+                    <span className="text-base font-semibold text-slate-200 group-hover:text-amber-300 transition-colors">
+                      {detail.long_stock.stock_name}
+                    </span>
+                  </button>
                   <FuturesBadge
                     hasFutures={detail.long_stock.has_futures}
                     futureName={detail.long_stock.future_name}
@@ -700,7 +741,10 @@ export function DoubleBladeTab({
             </div>
 
             {/* 空方卡 */}
-            <div className="lg:col-span-4 rounded-xl bg-[#12161F] border border-[#1F2737] p-4 space-y-2.5">
+            <div
+              onDoubleClick={() => onSelectStock?.(detail.short_stock.stock_id)}
+              className="lg:col-span-4 rounded-xl bg-[#12161F] border border-[#1F2737] p-4 space-y-2.5"
+            >
               <div className="flex items-center justify-between">
                 <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
                   空方（副股）
@@ -712,12 +756,18 @@ export function DoubleBladeTab({
               </div>
               <div className="flex items-baseline justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <span className="text-lg font-bold font-mono text-slate-100">
-                    {detail.short_stock.stock_id}
-                  </span>
-                  <span className="text-base font-semibold text-slate-200">
-                    {detail.short_stock.stock_name}
-                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onSelectStock?.(detail.short_stock.stock_id)}
+                    className="inline-flex items-center gap-2 text-left group cursor-pointer"
+                  >
+                    <span className="text-lg font-bold font-mono text-slate-100 group-hover:text-amber-300 transition-colors">
+                      {detail.short_stock.stock_id}
+                    </span>
+                    <span className="text-base font-semibold text-slate-200 group-hover:text-amber-300 transition-colors">
+                      {detail.short_stock.stock_name}
+                    </span>
+                  </button>
                   <FuturesBadge
                     hasFutures={detail.short_stock.has_futures}
                     futureName={detail.short_stock.future_name}

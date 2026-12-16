@@ -35,6 +35,7 @@ import type {
 interface StatsTabProps {
   forceMock: boolean;
   onDataSourceChange: (source: DataSourceMode) => void;
+  onSelectStock?: (stockId: string) => void;
 }
 
 type StatsSubTab = "performance" | "signal-backtest";
@@ -53,7 +54,7 @@ function getSignalBadgeClass(sigType: string): string {
   }
 }
 
-export function StatsTab({ forceMock, onDataSourceChange }: StatsTabProps) {
+export function StatsTab({ forceMock, onDataSourceChange, onSelectStock }: StatsTabProps) {
   const [subTab, setSubTab] = useState<StatsSubTab>("performance");
   const [market, setMarket] = useState<MarketType>("ALL");
   const [totalDaysFilter, setTotalDaysFilter] = useState<DispositionTotalDays>("ALL");
@@ -449,15 +450,22 @@ export function StatsTab({ forceMock, onDataSourceChange }: StatsTabProps) {
                         filteredTrades.map((t, idx) => (
                           <tr
                             key={`${t.stock_id}-${t.signal_type}-${t.entry_date}-${idx}`}
+                            onDoubleClick={() => onSelectStock?.(t.stock_id)}
                             className="hover:bg-[#181D29]"
                           >
                             <td className="py-2.5 px-4 font-sans whitespace-nowrap">
-                              <span className="font-semibold text-slate-100">
-                                {t.stock_name}
-                              </span>{" "}
-                              <span className="font-mono text-slate-400">
-                                {t.stock_id}
-                              </span>{" "}
+                              <button
+                                type="button"
+                                onClick={() => onSelectStock?.(t.stock_id)}
+                                className="inline-flex items-center gap-1.5 text-left group cursor-pointer mr-1.5"
+                              >
+                                <span className="font-semibold text-slate-100 group-hover:text-amber-300 transition-colors">
+                                  {t.stock_name}
+                                </span>
+                                <span className="font-mono text-slate-400 group-hover:text-amber-300 transition-colors">
+                                  {t.stock_id}
+                                </span>
+                              </button>
                               <span className="text-[10px] px-1 py-0.5 rounded bg-slate-800 text-slate-400">
                                 {formatMarketLabel(t.market)}
                               </span>
@@ -815,15 +823,22 @@ export function StatsTab({ forceMock, onDataSourceChange }: StatsTabProps) {
                     stats.recent_cases.map((c) => (
                       <tr
                         key={`${c.stock_id}-${c.period}`}
+                        onDoubleClick={() => onSelectStock?.(c.stock_id)}
                         className="hover:bg-[#181D29]"
                       >
                         <td className="py-2.5 px-4 font-sans whitespace-nowrap sticky left-0 z-10 bg-[#12161F]">
-                          <span className="font-bold text-slate-100">
-                            {c.stock_name}
-                          </span>{" "}
-                          <span className="font-mono text-slate-400">
-                            {c.stock_id}
-                          </span>{" "}
+                          <button
+                            type="button"
+                            onClick={() => onSelectStock?.(c.stock_id)}
+                            className="inline-flex items-center gap-1.5 text-left group cursor-pointer mr-1.5"
+                          >
+                            <span className="font-bold text-slate-100 group-hover:text-amber-300 transition-colors">
+                              {c.stock_name}
+                            </span>
+                            <span className="font-mono text-slate-400 group-hover:text-amber-300 transition-colors">
+                              {c.stock_id}
+                            </span>
+                          </button>
                           <span className="text-[10px] px-1 py-0.5 rounded bg-slate-800 text-slate-400">
                             {formatMarketLabel(c.market)}
                           </span>

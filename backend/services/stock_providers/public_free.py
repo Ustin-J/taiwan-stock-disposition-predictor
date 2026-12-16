@@ -1,0 +1,407 @@
+"""Public free individual stock quote & orderbook provider (TWSE/TPEx MIS + Yahoo Finance)."""
+
+from __future__ import annotations
+
+from datetime import date, datetime, time, timedelta, timezone
+import logging
+import threading
+import time as pytime
+from typing import Any, Optional
+
+import requests
+import urllib3
+
+from backend.crawler.twse import DEFAULT_HEADERS, parse_int, parse_number
+from backend.services.stock_providers.base import BaseStockQuoteProvider
+
+urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+
+logger = logging.getLogger(__name__)
+
+TAIPEI_TZ = timezone(timedelta(hours=8))
+
+TWSE_MIS_URL = "https://mis.twse.com.tw/stock/api/getStockInfo.jsp"
+YAHOO_CHART_URL = "https://query1.finance.yahoo.com/v8/finance/chart/{symbol}"
+
+YAHOO_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    ),
+    "Accept": "application/json, text/plain, */*",
+}
+
+
+def is_tw_market_open(now: Optional[datetime] = None) -> bool:
+    """Return True during Taiwan cash equity regular trading hours (09:00-13:30 Mon-Fri)."""
+    current = (now or datetime.now(TAIPEI_TZ)).astimezone(TAIPEI_TZ)
+    if current.weekday() >= 5:
+        return False
+    return time(9, 0) <= current.time() <= time(13, 30)
+
+
+def _now_iso() -> str:
+    return datetime.now(TAIPEI_TZ).isoformat(timespec="seconds")
+
+
+def _normalize_market(market_hint: Optional[str]) -> Optional[str]:
+    if not market_hint:
+        return None
+    m = market_hint.strip().upper()
+    if m in {"TWSE", "TSE", "TW"}:
+        return "TWSE"
+    if m in {"TPEX", "OTC", "TWO"}:
+        return "TPEX"
+    return None
+
+
+def _parse_mis_date(raw_d: Any) -> Optional[str]:
+    s = str(raw_d or "").strip()
+    if len(s) == 8 and s.isdigit():
+        return f"{s[:4]}-{s[4:6]}-{s[6:8]}"
+    return None
+
+
+def _parse_orderbook_side(
+    prices_raw: Any, vols_raw: Any
+) -> list[dict[str, Any]]:
+    """Parse underscore-separated MIS orderbook prices/volumes safely."""
+    p_tokens = [t.strip() for t in str(prices_raw or "").split("_") if t.strip() != ""]
+    v_tokens = [t.strip() for t in str(vols_raw or "").split("_") if t.strip() != ""]
+    levels: list[dict[str, Any]] = []
+    for idx in range(min(5, len(p_tokens))):
+        p_tok = p_tokens[idx]
+        if p_tok in {"-", "--", "N/A"}:
+            continue
+        price = parse_number(p_tok)
+        if price is None or price <= 0:
+            continue
+        vol = 0
+        if idx < len(v_tokens):
+            v_tok = v_tokens[idx]
+            if v_tok not in {"-", "--", "N/A"}:
+                vol = parse_int(v_tok, default=0) or 0
+        levels.append({"price": round(float(price), 2), "volume_lots": max(0, int(vol))})
+    return levels
+
+
+class PublicFreeStockProvider(BaseStockQuoteProvider):
+    """Stock quote & 5-level orderbook provider backed by TWSE/TPEx MIS + Yahoo Finance."""
+
+    _MIS_TTL_SEC = 3.0
+    _YAHOO_1M_TTL_SEC = 15.0
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._session = requests.Session()
+        self._session.headers.update(DEFAULT_HEADERS)
+        self._mis_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+        self._yahoo_1m_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+
+    @property
+    def provider_name(self) -> str:
+        return "public"
+
+    def _fetch_mis_raw(
+        self, stock_id: str, market_hint: Optional[str] = None
+    ) -> Optional[dict[str, Any]]:
+        sid = stock_id.strip()
+        norm_mkt = _normalize_market(market_hint)
+        cache_key = f"{sid}:{norm_mkt or 'AUTO'}"
+        now_m = pytime.monotonic()
+        with self._lock:
+            cached = self._mis_cache.get(cache_key)
+            if cached and (now_m - cached[0]) < self._MIS_TTL_SEC:
+                return dict(cached[1])
+
+        if norm_mkt == "TWSE":
+            channels = [f"tse_{sid}.tw", f"otc_{sid}.tw"]
+        elif norm_mkt == "TPEX":
+            channels = [f"otc_{sid}.tw", f"tse_{sid}.tw"]
+        else:
+            channels = [f"tse_{sid}.tw", f"otc_{sid}.tw"]
+
+        # Query both in one MIS call so we resolve TWSE vs TPEx (including 91xxxx TDRs) in 1 RTT
+        ex_ch = "|".join(channels)
+        chosen: Optional[dict[str, Any]] = None
+        try:
+            resp = self._session.get(
+                TWSE_MIS_URL,
+                params={"ex_ch": ex_ch, "json": "1", "delay": "0"},
+                timeout=6.0,
+                verify=False,
+            )
+            payload = resp.json()
+            msg_arr = payload.get("msgArray") if isinstance(payload, dict) else None
+            if isinstance(msg_arr, list):
+                # Prefer preferred channel if it has valid price/name
+                by_ex: dict[str, dict[str, Any]] = {}
+                for row in msg_arr:
+                    if not isinstance(row, dict):
+                        continue
+                    ex = str(row.get("ex") or "").lower()
+                    if row.get("c") == sid or str(row.get("ch") or "").startswith(f"{sid}."):
+                        by_ex[ex] = row
+                pref_order = ["otc", "tse"] if norm_mkt == "TPEX" else ["tse", "otc"]
+                for ex_key in pref_order:
+                    cand = by_ex.get(ex_key)
+                    if cand and (
+                        parse_number(cand.get("y")) is not None
+                        or parse_number(cand.get("z")) is not None
+                        or parse_number(cand.get("o")) is not None
+                        or cand.get("n")
+                    ):
+                        chosen = cand
+                        break
+        except Exception as exc:
+            logger.debug("TWSE MIS fetch failed for %s: %s", sid, exc)
+
+        if chosen is not None:
+            with self._lock:
+                self._mis_cache[cache_key] = (pytime.monotonic(), dict(chosen))
+        return chosen
+
+    def _parse_mis_snapshot(
+        self, raw: Optional[dict[str, Any]], stock_id: str, market_hint: Optional[str]
+    ) -> dict[str, Any]:
+        if not raw:
+            return {
+                "stock_id": stock_id,
+                "name": stock_id,
+                "market": _normalize_market(market_hint) or "TWSE",
+                "price": None,
+                "open": None,
+                "high": None,
+                "low": None,
+                "prev_close": None,
+                "volume_lots": None,
+                "trade_volume_lots": None,
+                "limit_up": None,
+                "limit_down": None,
+                "data_date": None,
+                "trade_time": None,
+                "bids": [],
+                "asks": [],
+            }
+
+        ex = str(raw.get("ex") or "").lower()
+        market = "TPEX" if ex == "otc" else "TWSE"
+        name = str(raw.get("n") or stock_id).strip() or stock_id
+
+        z_price = parse_number(raw.get("z"))
+        o_price = parse_number(raw.get("o"))
+        h_price = parse_number(raw.get("h"))
+        l_price = parse_number(raw.get("l"))
+        y_price = parse_number(raw.get("y"))
+        u_price = parse_number(raw.get("u"))
+        w_price = parse_number(raw.get("w"))
+
+        # Total cumulative volume in lots (v) and last tick volume in lots (tv)
+        total_vol = parse_int(raw.get("v"))
+        tick_vol = parse_int(raw.get("tv"))
+
+        bids = _parse_orderbook_side(raw.get("b"), raw.get("g"))
+        asks = _parse_orderbook_side(raw.get("a"), raw.get("f"))
+
+        # If z is '-' (pre-open or no match yet), keep price as None or fallback cleanly
+        effective_price = z_price
+        if effective_price is None or effective_price <= 0:
+            if bids and asks:
+                effective_price = round((bids[0]["price"] + asks[0]["price"]) / 2.0, 2)
+            elif y_price is not None and y_price > 0:
+                effective_price = y_price
+
+        return {
+            "stock_id": stock_id,
+            "name": name,
+            "market": market,
+            "price": round(float(effective_price), 2) if effective_price is not None else None,
+            "last_trade_price": round(float(z_price), 2) if z_price is not None and z_price > 0 else None,
+            "open": round(float(o_price), 2) if o_price is not None and o_price > 0 else None,
+            "high": round(float(h_price), 2) if h_price is not None and h_price > 0 else None,
+            "low": round(float(l_price), 2) if l_price is not None and l_price > 0 else None,
+            "prev_close": round(float(y_price), 2) if y_price is not None and y_price > 0 else None,
+            "volume_lots": total_vol if total_vol is not None and total_vol >= 0 else None,
+            "trade_volume_lots": tick_vol if tick_vol is not None and tick_vol >= 0 else None,
+            "limit_up": round(float(u_price), 2) if u_price is not None and u_price > 0 else None,
+            "limit_down": round(float(w_price), 2) if w_price is not None and w_price > 0 else None,
+            "data_date": _parse_mis_date(raw.get("d")),
+            "trade_time": str(raw.get("t") or "").strip() or None,
+            "bids": bids,
+            "asks": asks,
+        }
+
+    def _fetch_yahoo_1m(
+        self, stock_id: str, market_hint: Optional[str] = None
+    ) -> dict[str, Any]:
+        sid = stock_id.strip()
+        norm_mkt = _normalize_market(market_hint)
+        cache_key = f"{sid}:{norm_mkt or 'AUTO'}"
+        now_m = pytime.monotonic()
+        with self._lock:
+            cached = self._yahoo_1m_cache.get(cache_key)
+            if cached and (now_m - cached[0]) < self._YAHOO_1M_TTL_SEC:
+                return dict(cached[1])
+
+        symbols = (
+            [f"{sid}.TWO", f"{sid}.TW"]
+            if norm_mkt == "TPEX"
+            else [f"{sid}.TW", f"{sid}.TWO"]
+        )
+
+        best: dict[str, Any] = {
+            "points": [],
+            "prev_close": None,
+            "data_date": None,
+            "market": norm_mkt,
+            "open": None,
+            "high": None,
+            "low": None,
+            "close": None,
+            "volume_lots": None,
+        }
+
+        for sym in symbols:
+            try:
+                resp = requests.get(
+                    YAHOO_CHART_URL.format(symbol=sym),
+                    params={"interval": "1m", "range": "1d"},
+                    headers=YAHOO_HEADERS,
+                    timeout=8.0,
+                )
+                if resp.status_code != 200:
+                    continue
+                data = resp.json()
+                result = ((data.get("chart") or {}).get("result") or [None])[0]
+                if not result:
+                    continue
+
+                meta = result.get("meta") or {}
+                timestamps = result.get("timestamp") or []
+                quote = ((result.get("indicators") or {}).get("quote") or [{}])[0]
+                closes = quote.get("close") or []
+                opens = quote.get("open") or []
+                highs = quote.get("high") or []
+                lows = quote.get("low") or []
+                volumes = quote.get("volume") or []
+
+                points: list[dict[str, Any]] = []
+                cum_pv = 0.0
+                cum_vol = 0
+                day_open: Optional[float] = None
+                day_high: Optional[float] = None
+                day_low: Optional[float] = None
+                day_close: Optional[float] = None
+                latest_dt: Optional[date] = None
+
+                for idx, ts in enumerate(timestamps):
+                    c_val = closes[idx] if idx < len(closes) else None
+                    if c_val is None:
+                        continue
+                    price = round(float(c_val), 2)
+                    dt_tw = datetime.fromtimestamp(int(ts), tz=TAIPEI_TZ)
+                    latest_dt = dt_tw.date()
+                    v_raw = volumes[idx] if idx < len(volumes) else None
+                    vol_lots = int(round(float(v_raw) / 1000.0)) if v_raw is not None and v_raw > 0 else 0
+
+                    cum_pv += price * vol_lots
+                    cum_vol += vol_lots
+                    avg_price = round(cum_pv / cum_vol, 2) if cum_vol > 0 else price
+
+                    o_val = opens[idx] if idx < len(opens) else None
+                    h_val = highs[idx] if idx < len(highs) else None
+                    l_val = lows[idx] if idx < len(lows) else None
+                    if day_open is None and o_val is not None:
+                        day_open = round(float(o_val), 2)
+                    if h_val is not None:
+                        day_high = round(max(day_high, float(h_val)) if day_high is not None else float(h_val), 2)
+                    if l_val is not None:
+                        day_low = round(min(day_low, float(l_val)) if day_low is not None else float(l_val), 2)
+                    day_close = price
+
+                    points.append(
+                        {
+                            "time": dt_tw.strftime("%H:%M"),
+                            "price": price,
+                            "avg_price": avg_price,
+                            "volume_lots": vol_lots,
+                        }
+                    )
+
+                prev_close = meta.get("chartPreviousClose") or meta.get("previousClose")
+                resolved_mkt = "TPEX" if sym.endswith(".TWO") else "TWSE"
+                best = {
+                    "points": points,
+                    "prev_close": round(float(prev_close), 2) if prev_close is not None else None,
+                    "data_date": latest_dt.isoformat() if latest_dt else None,
+                    "market": resolved_mkt,
+                    "open": day_open,
+                    "high": day_high,
+                    "low": day_low,
+                    "close": day_close,
+                    "volume_lots": cum_vol if cum_vol > 0 else None,
+                }
+                if points or prev_close is not None:
+                    break
+            except Exception as exc:
+                logger.debug("Yahoo 1m fetch failed for %s: %s", sym, exc)
+
+        with self._lock:
+            self._yahoo_1m_cache[cache_key] = (pytime.monotonic(), dict(best))
+        return best
+
+    def get_stock_intraday(
+        self, stock_id: str, market_hint: Optional[str] = None
+    ) -> dict[str, Any]:
+        mis_raw = self._fetch_mis_raw(stock_id, market_hint=market_hint)
+        snap = self._parse_mis_snapshot(mis_raw, stock_id, market_hint)
+        resolved_hint = snap.get("market") or market_hint
+        y1m = self._fetch_yahoo_1m(stock_id, market_hint=resolved_hint)
+
+        price = snap["price"] if snap["price"] is not None else y1m.get("close")
+        prev_close = snap["prev_close"] if snap["prev_close"] is not None else y1m.get("prev_close")
+        open_p = snap["open"] if snap["open"] is not None else y1m.get("open")
+        high_p = snap["high"] if snap["high"] is not None else y1m.get("high")
+        low_p = snap["low"] if snap["low"] is not None else y1m.get("low")
+        vol_lots = snap["volume_lots"] if snap["volume_lots"] is not None else y1m.get("volume_lots")
+        data_date = snap["data_date"] or y1m.get("data_date") or datetime.now(TAIPEI_TZ).date().isoformat()
+
+        return {
+            "stock_id": stock_id.strip(),
+            "name": snap["name"],
+            "market": snap["market"] or y1m.get("market") or "TWSE",
+            "data_date": data_date,
+            "is_market_open": is_tw_market_open(),
+            "provider": self.provider_name,
+            "last_updated": _now_iso(),
+            "price": price,
+            "open": open_p,
+            "high": high_p,
+            "low": low_p,
+            "prev_close": prev_close,
+            "volume_lots": vol_lots,
+            "trade_volume_lots": snap["trade_volume_lots"],
+            "limit_up": snap["limit_up"],
+            "limit_down": snap["limit_down"],
+            "trade_time": snap["trade_time"],
+            "points": y1m.get("points") or [],
+            "bids": snap["bids"],
+            "asks": snap["asks"],
+        }
+
+    def get_stock_orderbook(
+        self, stock_id: str, market_hint: Optional[str] = None
+    ) -> dict[str, Any]:
+        mis_raw = self._fetch_mis_raw(stock_id, market_hint=market_hint)
+        snap = self._parse_mis_snapshot(mis_raw, stock_id, market_hint)
+        bids = snap["bids"]
+        asks = snap["asks"]
+        return {
+            "stock_id": stock_id.strip(),
+            "bids": bids,
+            "asks": asks,
+            "total_bid_lots": sum(b["volume_lots"] for b in bids),
+            "total_ask_lots": sum(a["volume_lots"] for a in asks),
+            "provider": self.provider_name,
+            "last_updated": _now_iso(),
+        }

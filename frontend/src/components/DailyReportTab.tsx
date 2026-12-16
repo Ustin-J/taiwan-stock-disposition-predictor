@@ -24,11 +24,13 @@ import type { DailyReportResponse } from "@/types/api";
 interface DailyReportTabProps {
   forceMock: boolean;
   onDataSourceChange: (source: DataSourceMode) => void;
+  onSelectStock?: (stockId: string) => void;
 }
 
 export function DailyReportTab({
   forceMock,
   onDataSourceChange,
+  onSelectStock,
 }: DailyReportTabProps) {
   const [date, setDate] = useState<string>("");
   const [report, setReport] = useState<DailyReportResponse | null>(null);
@@ -172,15 +174,25 @@ export function DailyReportTab({
               </div>
             ) : (
               report.new_dispositions.map((item) => (
-                <div key={item.stock_id} className="p-4 hover:bg-[#181D29]">
+                <div
+                  key={item.stock_id}
+                  onDoubleClick={() => onSelectStock?.(item.stock_id)}
+                  className="p-4 hover:bg-[#181D29]"
+                >
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 flex-wrap">
-                      <span className="font-bold text-slate-100 text-sm whitespace-nowrap">
-                        {item.stock_name}
-                      </span>
-                      <span className="font-mono text-xs text-slate-400 whitespace-nowrap tabular-nums">
-                        {item.stock_id}
-                      </span>
+                      <button
+                        type="button"
+                        onClick={() => onSelectStock?.(item.stock_id)}
+                        className="inline-flex items-center gap-1.5 text-left group cursor-pointer"
+                      >
+                        <span className="font-bold text-slate-100 text-sm whitespace-nowrap group-hover:text-amber-300 transition-colors">
+                          {item.stock_name}
+                        </span>
+                        <span className="font-mono text-xs text-slate-400 whitespace-nowrap tabular-nums group-hover:text-amber-300 transition-colors">
+                          {item.stock_id}
+                        </span>
+                      </button>
                       <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700 leading-none whitespace-nowrap">
                         {formatMarketLabel(item.market)}
                       </span>
@@ -233,16 +245,23 @@ export function DailyReportTab({
               report.upcoming_releases.map((item) => (
                 <div
                   key={item.stock_id}
+                  onDoubleClick={() => onSelectStock?.(item.stock_id)}
                   className="p-4 hover:bg-[#181D29] flex items-center justify-between gap-3"
                 >
                   <div>
                     <div className="flex items-center gap-1.5 flex-wrap">
-                      <span className="font-bold text-slate-100 text-sm whitespace-nowrap">
-                        {item.stock_name}
-                      </span>
-                      <span className="font-mono text-xs text-slate-400 whitespace-nowrap tabular-nums">
-                        {item.stock_id}
-                      </span>
+                      <button
+                        type="button"
+                        onClick={() => onSelectStock?.(item.stock_id)}
+                        className="inline-flex items-center gap-1.5 text-left group cursor-pointer"
+                      >
+                        <span className="font-bold text-slate-100 text-sm whitespace-nowrap group-hover:text-amber-300 transition-colors">
+                          {item.stock_name}
+                        </span>
+                        <span className="font-mono text-xs text-slate-400 whitespace-nowrap tabular-nums group-hover:text-amber-300 transition-colors">
+                          {item.stock_id}
+                        </span>
+                      </button>
                       <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700 leading-none whitespace-nowrap">
                         {formatMarketLabel(item.market)} · {item.matching_interval_min}分盤
                       </span>
@@ -301,15 +320,25 @@ export function DailyReportTab({
             </thead>
             <tbody className="divide-y divide-[#1F2737] text-xs">
               {report.new_attentions.map((item) => (
-                <tr key={item.stock_id} className="hover:bg-[#181D29]">
+                <tr
+                  key={item.stock_id}
+                  onDoubleClick={() => onSelectStock?.(item.stock_id)}
+                  className="hover:bg-[#181D29]"
+                >
                   <td className="py-2.5 px-4 min-w-[220px]">
                     <div className="flex items-center gap-1.5 flex-wrap">
-                      <span className="font-bold text-slate-100 whitespace-nowrap">
-                        {item.stock_name}
-                      </span>
-                      <span className="font-mono text-slate-400 whitespace-nowrap tabular-nums">
-                        {item.stock_id}
-                      </span>
+                      <button
+                        type="button"
+                        onClick={() => onSelectStock?.(item.stock_id)}
+                        className="inline-flex items-center gap-1.5 text-left group cursor-pointer"
+                      >
+                        <span className="font-bold text-slate-100 whitespace-nowrap group-hover:text-amber-300 transition-colors">
+                          {item.stock_name}
+                        </span>
+                        <span className="font-mono text-slate-400 whitespace-nowrap tabular-nums group-hover:text-amber-300 transition-colors">
+                          {item.stock_id}
+                        </span>
+                      </button>
                       <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700 leading-none whitespace-nowrap">
                         {formatMarketLabel(item.market)}
                       </span>

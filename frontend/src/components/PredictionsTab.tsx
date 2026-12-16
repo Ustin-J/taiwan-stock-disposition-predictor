@@ -46,6 +46,7 @@ interface PredictionsTabProps {
   onNewAlerts: (alerts: AlertItem[]) => void;
   onLastPolledChange?: (timeStr: string) => void;
   refreshSignal?: number;
+  onSelectStock?: (stockId: string) => void;
 }
 
 function getScenarioBadgeMeta(item: PredictionItem): {
@@ -121,6 +122,7 @@ export function PredictionsTab({
   onNewAlerts,
   onLastPolledChange,
   refreshSignal,
+  onSelectStock,
 }: PredictionsTabProps) {
   const [market, setMarket] = useState<MarketType>("ALL");
   const [ruleType, setRuleType] = useState<PredictionRuleType>("ALL");
@@ -658,6 +660,7 @@ export function PredictionsTab({
                   return (
                     <tr
                       key={item.stock_id}
+                      onDoubleClick={() => onSelectStock?.(item.stock_id)}
                       className={`transition-colors hover:bg-[#181D29] ${
                         isRed ? "bg-red-950/15" : ""
                       }`}
@@ -665,12 +668,18 @@ export function PredictionsTab({
                       {/* Stock */}
                       <td className="py-3 px-4 sticky left-0 z-10 bg-[#12161F] min-w-[230px]">
                         <div className="flex items-center gap-1.5 flex-wrap">
-                          <span className="font-bold text-slate-100 text-sm whitespace-nowrap">
-                            {item.stock_name}
-                          </span>
-                          <span className="font-mono text-slate-400 whitespace-nowrap tabular-nums">
-                            {item.stock_id}
-                          </span>
+                          <button
+                            type="button"
+                            onClick={() => onSelectStock?.(item.stock_id)}
+                            className="inline-flex items-center gap-1.5 text-left group cursor-pointer"
+                          >
+                            <span className="font-bold text-slate-100 text-sm whitespace-nowrap group-hover:text-amber-300 transition-colors">
+                              {item.stock_name}
+                            </span>
+                            <span className="font-mono text-slate-400 whitespace-nowrap tabular-nums group-hover:text-amber-300 transition-colors">
+                              {item.stock_id}
+                            </span>
+                          </button>
                           <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700 leading-none whitespace-nowrap">
                             {formatMarketLabel(item.market)}
                           </span>

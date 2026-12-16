@@ -10,6 +10,7 @@ import { LoginGate } from "@/components/LoginGate";
 import { MarketTab } from "@/components/market/MarketTab";
 import { PredictionsTab } from "@/components/PredictionsTab";
 import { StatsTab } from "@/components/StatsTab";
+import { StockDetailModal } from "@/components/stock/StockDetailModal";
 import { TopNav, type ActiveTab } from "@/components/TopNav";
 import {
   getAlerts,
@@ -53,6 +54,7 @@ export default function HomePage() {
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [soundEnabled, setSoundEnabled] = useState<boolean>(true);
   const [doubleBladeStrictCount, setDoubleBladeStrictCount] = useState<number>(0);
+  const [selectedStockId, setSelectedStockId] = useState<string | null>(null);
   const soundEnabledRef = useRef<boolean>(true);
 
   useEffect(() => {
@@ -257,6 +259,7 @@ export default function HomePage() {
             onNewAlerts={handleNewAlerts}
             onLastPolledChange={setLastPolled}
             refreshSignal={refreshSignal}
+            onSelectStock={setSelectedStockId}
           />
         )}
         {activeTab === "dispositions" && (
@@ -265,27 +268,35 @@ export default function HomePage() {
             onDataSourceChange={setDataSource}
             onLastPolledChange={setLastPolled}
             refreshSignal={refreshSignal}
+            onSelectStock={setSelectedStockId}
           />
         )}
         {activeTab === "daily-report" && (
           <DailyReportTab
             forceMock={forceMock}
             onDataSourceChange={setDataSource}
+            onSelectStock={setSelectedStockId}
           />
         )}
         {activeTab === "stats" && (
           <StatsTab
             forceMock={forceMock}
             onDataSourceChange={setDataSource}
+            onSelectStock={setSelectedStockId}
           />
         )}
         {activeTab === "double-blade" && (
           <DoubleBladeTab
             onDataSourceChange={setDataSource}
             onStrictCountChange={setDoubleBladeStrictCount}
+            onSelectStock={setSelectedStockId}
           />
         )}
       </main>
+      <StockDetailModal
+        stockId={selectedStockId}
+        onClose={() => setSelectedStockId(null)}
+      />
     </div>
     </ErrorBoundary>
   );

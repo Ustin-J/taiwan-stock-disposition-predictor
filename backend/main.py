@@ -18,6 +18,10 @@ from backend.routers.market import (
     internal_router as market_internal_router,
     router as market_router,
 )
+from backend.routers.stock_detail import (
+    internal_router as stock_detail_internal_router,
+    router as stock_detail_router,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -442,6 +446,8 @@ app.include_router(public_router)
 app.include_router(api_router)
 app.include_router(market_router)
 app.include_router(market_internal_router)
+app.include_router(stock_detail_router)
+app.include_router(stock_detail_internal_router)
 
 if FRONTEND_OUT_DIR.is_dir():
     app.mount(

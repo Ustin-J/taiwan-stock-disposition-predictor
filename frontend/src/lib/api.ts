@@ -34,7 +34,7 @@ export interface ApiResult<T> {
   error?: string;
 }
 
-async function fetchJsonWithTimeout<T>(
+export async function fetchJsonWithTimeout<T>(
   path: string,
   options?: RequestInit,
   timeoutMs = 25000

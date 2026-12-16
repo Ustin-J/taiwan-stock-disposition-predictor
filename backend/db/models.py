@@ -207,3 +207,39 @@ class MarketDailyChips(Base):
     __table_args__ = (
         Index("ix_market_daily_chips_date", "trade_date"),
     )
+
+
+class StockDailyChips(Base):
+    """個股每日籌碼資料 (stock_daily_chips)."""
+
+    __tablename__ = "stock_daily_chips"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    stock_id: Mapped[str] = mapped_column(String(16), nullable=False)
+    trade_date: Mapped[date] = mapped_column(Date, nullable=False)
+    foreign: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    trust: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    dealer_total: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    dealer_self: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    dealer_hedge: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    three_inst_total: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    margin_balance: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    margin_change: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    short_balance: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    short_change: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    short_margin_ratio: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    sbl_short_sell: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    sbl_short_balance: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    day_trade_lots: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    day_trade_ratio: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    major_1000_pct: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    major_400_pct: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    retail_100_pct: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=now_taipei
+    )
+
+    __table_args__ = (
+        UniqueConstraint("stock_id", "trade_date", name="uq_stock_daily_chips_sid_date"),
+        Index("ix_stock_daily_chips_sid_date", "stock_id", "trade_date"),
+    )
