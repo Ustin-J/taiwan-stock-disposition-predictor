@@ -20,6 +20,7 @@ from backend.db.models import (
     AttentionHistory,
     DailyQuote,
     DispositionHistory,
+    MarketDailyKline,
     StockDailyChips,
 )
 from backend.engine.tingpai import _is_clause_1_to_8, _is_tdr
@@ -748,6 +749,30 @@ def get_stock_kline_payload(
     stock_name = meta["stock_name"]
 
     today_tw = datetime.now(TAIPEI_TZ).date()
+    today_str = today_tw.isoformat()
+
+    # Filter out Yahoo Taiwan-holiday zero-volume flat K-bars (e.g., 2026-10-23)
+    if period in {"day", "adj_day"} and bars:
+        mkt_dates = {
+            d.isoformat()
+            for d in db.scalars(select(MarketDailyKline.trade_date)).all()
+        }
+        mkt_min = min(mkt_dates) if mkt_dates else None
+        mkt_max = max(mkt_dates) if mkt_dates else None
+        cleaned_bars: list[dict[str, Any]] = []
+        for b in bars:
+            d_str = b["date"]
+            is_zero_flat = (
+                d_str < today_str
+                and int(b.get("volume_lots") or 0) == 0
+                and b["open"] == b["high"] == b["low"] == b["close"]
+            )
+            if is_zero_flat:
+                # Drop if outside known TWSE trading calendar or not in MarketDailyKline
+                if not mkt_dates or d_str < (mkt_min or "") or d_str > (mkt_max or "") or d_str not in mkt_dates:
+                    continue
+            cleaned_bars.append(b)
+        bars = cleaned_bars
 
     # Merge today's live MIS bar for daily/adj_day if today is a trading day
     if period in {"day", "adj_day"} and today_tw.weekday() < 5:
@@ -803,7 +828,7 @@ def get_stock_kline_payload(
         ).all()
         chips_by_date = {r.trade_date.isoformat(): r for r in chips_rows}
 
-    # Build items with cumulative sums
+    # Build items with cumulative sums and forward-fill gaps within synced chip range
     cum_foreign = 0.0
     cum_trust = 0.0
     cum_dealer_total = 0.0
@@ -817,63 +842,145 @@ def get_stock_kline_payload(
     has_tdcc = False
     has_sbl = False
 
+    max_inst_date = max(
+        (d for d, r in chips_by_date.items() if r.foreign is not None or r.trust is not None or r.three_inst_total is not None),
+        default="",
+    )
+    max_margin_date = max(
+        (d for d, r in chips_by_date.items() if r.margin_balance is not None),
+        default="",
+    )
+    max_sbl_date = max(
+        (d for d, r in chips_by_date.items() if r.sbl_short_sell is not None or r.sbl_short_balance is not None),
+        default="",
+    )
+    max_dt_date = max(
+        (d for d, r in chips_by_date.items() if r.day_trade_lots is not None or r.day_trade_ratio is not None),
+        default="",
+    )
+    max_tdcc_date = max(
+        (d for d, r in chips_by_date.items() if r.major_1000_pct is not None or r.major_400_pct is not None),
+        default="",
+    )
+
+    last_margin_bal: Optional[float] = None
+    last_short_bal: Optional[float] = None
+    last_sm_ratio: Optional[float] = None
+    last_sbl_bal: Optional[float] = None
+    last_m1000: Optional[float] = None
+    last_m400: Optional[float] = None
+    last_r100: Optional[float] = None
+
     items: list[dict[str, Any]] = []
     for b in bars:
-        c = chips_by_date.get(b["date"])
+        d_str = b["date"]
+        c = chips_by_date.get(d_str)
         item: dict[str, Any] = dict(b)
-        if c is not None:
-            if c.foreign is not None:
-                cum_foreign = round(cum_foreign + c.foreign, 2)
-                item["foreign"] = c.foreign
-                item["foreign_cum"] = cum_foreign
-                has_inst = True
-            if c.trust is not None:
-                cum_trust = round(cum_trust + c.trust, 2)
-                item["trust"] = c.trust
-                item["trust_cum"] = cum_trust
-                has_inst = True
-            if c.dealer_total is not None:
-                cum_dealer_total = round(cum_dealer_total + c.dealer_total, 2)
-                item["dealer_total"] = c.dealer_total
-                item["dealer_total_cum"] = cum_dealer_total
-                has_inst = True
-            if c.dealer_self is not None:
-                cum_dealer_self = round(cum_dealer_self + c.dealer_self, 2)
-                item["dealer_self"] = c.dealer_self
-                item["dealer_self_cum"] = cum_dealer_self
-            if c.dealer_hedge is not None:
-                cum_dealer_hedge = round(cum_dealer_hedge + c.dealer_hedge, 2)
-                item["dealer_hedge"] = c.dealer_hedge
-                item["dealer_hedge_cum"] = cum_dealer_hedge
-            if c.three_inst_total is not None:
-                cum_three = round(cum_three + c.three_inst_total, 2)
-                item["three_inst_total"] = c.three_inst_total
-                item["three_inst_cum"] = cum_three
-                has_inst = True
 
-            if c.margin_balance is not None:
-                has_margin = True
+        # Institutional investors (0-fill & carry forward cumulative within synced range)
+        if c is not None and c.foreign is not None:
+            cum_foreign = round(cum_foreign + c.foreign, 2)
+            item["foreign"] = c.foreign
+            item["foreign_cum"] = cum_foreign
+            has_inst = True
+        elif has_inst and d_str <= max_inst_date:
+            item["foreign"] = 0.0
+            item["foreign_cum"] = cum_foreign
+
+        if c is not None and c.trust is not None:
+            cum_trust = round(cum_trust + c.trust, 2)
+            item["trust"] = c.trust
+            item["trust_cum"] = cum_trust
+            has_inst = True
+        elif has_inst and d_str <= max_inst_date:
+            item["trust"] = 0.0
+            item["trust_cum"] = cum_trust
+
+        if c is not None and c.dealer_total is not None:
+            cum_dealer_total = round(cum_dealer_total + c.dealer_total, 2)
+            item["dealer_total"] = c.dealer_total
+            item["dealer_total_cum"] = cum_dealer_total
+            has_inst = True
+        elif has_inst and d_str <= max_inst_date:
+            item["dealer_total"] = 0.0
+            item["dealer_total_cum"] = cum_dealer_total
+
+        if c is not None and c.dealer_self is not None:
+            cum_dealer_self = round(cum_dealer_self + c.dealer_self, 2)
+            item["dealer_self"] = c.dealer_self
+            item["dealer_self_cum"] = cum_dealer_self
+        elif has_inst and d_str <= max_inst_date:
+            item["dealer_self"] = 0.0
+            item["dealer_self_cum"] = cum_dealer_self
+
+        if c is not None and c.dealer_hedge is not None:
+            cum_dealer_hedge = round(cum_dealer_hedge + c.dealer_hedge, 2)
+            item["dealer_hedge"] = c.dealer_hedge
+            item["dealer_hedge_cum"] = cum_dealer_hedge
+        elif has_inst and d_str <= max_inst_date:
+            item["dealer_hedge"] = 0.0
+            item["dealer_hedge_cum"] = cum_dealer_hedge
+
+        if c is not None and c.three_inst_total is not None:
+            cum_three = round(cum_three + c.three_inst_total, 2)
+            item["three_inst_total"] = c.three_inst_total
+            item["three_inst_cum"] = cum_three
+            has_inst = True
+        elif has_inst and d_str <= max_inst_date:
+            item["three_inst_total"] = 0.0
+            item["three_inst_cum"] = cum_three
+
+        # Margin & Short Sale (forward-fill balances within synced range)
+        if c is not None and c.margin_balance is not None:
+            has_margin = True
+            last_margin_bal = c.margin_balance
+            last_short_bal = c.short_balance
+            last_sm_ratio = c.short_margin_ratio
             item["margin_balance"] = c.margin_balance
             item["margin_change"] = c.margin_change
             item["short_balance"] = c.short_balance
             item["short_change"] = c.short_change
             item["short_margin_ratio"] = c.short_margin_ratio
+        elif has_margin and d_str <= max_margin_date:
+            item["margin_balance"] = last_margin_bal
+            item["margin_change"] = 0.0
+            item["short_balance"] = last_short_bal
+            item["short_change"] = 0.0
+            item["short_margin_ratio"] = last_sm_ratio
 
-            if c.sbl_short_sell is not None or c.sbl_short_balance is not None:
-                has_sbl = True
-            item["sbl_short_sell"] = c.sbl_short_sell
-            item["sbl_short_balance"] = c.sbl_short_balance
+        # SBL Short Sell (forward-fill balance within synced range)
+        if c is not None and (c.sbl_short_sell is not None or c.sbl_short_balance is not None):
+            has_sbl = True
+            if c.sbl_short_balance is not None:
+                last_sbl_bal = c.sbl_short_balance
+            item["sbl_short_sell"] = c.sbl_short_sell if c.sbl_short_sell is not None else 0.0
+            item["sbl_short_balance"] = c.sbl_short_balance if c.sbl_short_balance is not None else last_sbl_bal
+        elif has_sbl and d_str <= max_sbl_date:
+            item["sbl_short_sell"] = 0.0
+            item["sbl_short_balance"] = last_sbl_bal
 
-            if c.day_trade_lots is not None or c.day_trade_ratio is not None:
-                has_day_trade = True
+        # Day Trading
+        if c is not None and (c.day_trade_lots is not None or c.day_trade_ratio is not None):
+            has_day_trade = True
             item["day_trade_lots"] = c.day_trade_lots
             item["day_trade_ratio"] = c.day_trade_ratio
+        elif has_day_trade and d_str <= max_dt_date:
+            item["day_trade_lots"] = 0.0
+            item["day_trade_ratio"] = 0.0
 
-            if c.major_1000_pct is not None or c.major_400_pct is not None:
-                has_tdcc = True
+        # TDCC Holding Shares (forward-fill within synced range)
+        if c is not None and (c.major_1000_pct is not None or c.major_400_pct is not None):
+            has_tdcc = True
+            last_m1000 = c.major_1000_pct
+            last_m400 = c.major_400_pct
+            last_r100 = c.retail_100_pct
             item["major_1000_pct"] = c.major_1000_pct
             item["major_400_pct"] = c.major_400_pct
             item["retail_100_pct"] = c.retail_100_pct
+        elif has_tdcc and d_str <= max_tdcc_date:
+            item["major_1000_pct"] = last_m1000
+            item["major_400_pct"] = last_m400
+            item["retail_100_pct"] = last_r100
 
         items.append(item)
 

@@ -116,7 +116,7 @@ const INTRADAY_PERIODS: Array<{ value: StockKlinePeriod; label: string }> = [
 interface MarkerOverlayConfig {
   showAttention: boolean;
   showDisposition: boolean;
-  attentionMap: Map<string, StockAttentionMarker>;
+  attentionDates: string[];
   dispositionPeriods: StockDispositionPeriod[];
 }
 
@@ -531,7 +531,9 @@ function ensureStockCustomIndicatorsRegistered(
     name: "STK_MARKERS",
     shortName: "",
     series: "price",
+    zLevel: 10,
     shouldOhlc: false,
+    shouldUpdate: () => ({ calc: false, draw: true }),
     figures: [
       {
         key: "m",
@@ -543,7 +545,12 @@ function ensureStockCustomIndicatorsRegistered(
     calc: (dataList) => dataList.map(() => ({ m: undefined })),
     draw: ({ ctx, chart, indicator, bounding, xAxis }) => {
       const cfg = indicator.extendData as MarkerOverlayConfig | undefined;
-      if (!cfg || (!cfg.showAttention && !cfg.showDisposition)) return true;
+      if (!cfg || (!cfg.showAttention && !cfg.showDisposition)) {
+        if (typeof window !== "undefined") {
+          (window as unknown as Record<string, number>).__lastDrawnAttentionDots = 0;
+        }
+        return true;
+      }
 
       const dataList = chart.getDataList();
       if (!dataList || dataList.length === 0) return true;
@@ -553,28 +560,18 @@ function ensureStockCustomIndicatorsRegistered(
       const to = Math.min(dataList.length - 1, Math.ceil(range?.to ?? dataList.length - 1));
       if (to < from) return true;
 
-      const { width, height } = bounding;
+      const { left, top, width, height } = bounding;
       const bs = chart.getBarSpace() as unknown as number | { bar?: number };
       const rawBarW = typeof bs === "number" ? bs : (bs?.bar ?? 6);
       const safeBarSpace = Number.isFinite(rawBarW) && rawBarW > 0 ? rawBarW : 6;
 
       ctx.save();
       ctx.beginPath();
-      ctx.rect(0, 0, width, height);
+      ctx.rect(left, top, width, height);
       ctx.clip();
 
-      const toTaipeiDateStr = (row: KLineData & { date?: string }): string | undefined => {
-        if (row.date) return row.date;
-        if (typeof row.timestamp === "number" && Number.isFinite(row.timestamp)) {
-          const ms = row.timestamp < 10_000_000_000 ? row.timestamp * 1000 : row.timestamp;
-          return new Intl.DateTimeFormat("en-CA", {
-            timeZone: "Asia/Taipei",
-            year: "numeric",
-            month: "2-digit",
-            day: "2-digit",
-          }).format(new Date(ms));
-        }
-        return undefined;
+      const getBarDateStr = (row: KLineData & { date?: string }): string | undefined => {
+        return typeof row.date === "string" && row.date.length >= 10 ? row.date.slice(0, 10) : undefined;
       };
 
       // Disposition period vertical bands
@@ -585,7 +582,7 @@ function ensureStockCustomIndicatorsRegistered(
           let firstIdx = -1;
           let lastIdx = -1;
           for (let i = scanFrom; i <= scanTo; i += 1) {
-            const dStr = dataList[i] ? toTaipeiDateStr(dataList[i] as KLineData & { date?: string }) : undefined;
+            const dStr = dataList[i] ? getBarDateStr(dataList[i] as KLineData & { date?: string }) : undefined;
             if (!dStr) continue;
             if (dStr >= dp.start_date && dStr <= dp.end_date) {
               if (firstIdx === -1) firstIdx = i;
@@ -597,14 +594,14 @@ function ensureStockCustomIndicatorsRegistered(
             const x2 = xAxis.convertToPixel(lastIdx) + safeBarSpace * 0.5;
             if (Number.isFinite(x1) && Number.isFinite(x2) && x2 > x1) {
               ctx.fillStyle = "rgba(20, 184, 166, 0.14)";
-              ctx.fillRect(x1, 0, x2 - x1, height);
+              ctx.fillRect(x1, top, x2 - x1, height);
               ctx.strokeStyle = "rgba(20, 184, 166, 0.45)";
               ctx.lineWidth = 1;
               ctx.beginPath();
-              ctx.moveTo(x1, 0);
-              ctx.lineTo(x1, height);
-              ctx.moveTo(x2, 0);
-              ctx.lineTo(x2, height);
+              ctx.moveTo(x1, top);
+              ctx.lineTo(x1, top + height);
+              ctx.moveTo(x2, top);
+              ctx.lineTo(x2, top + height);
               ctx.stroke();
             }
           }
@@ -612,29 +609,42 @@ function ensureStockCustomIndicatorsRegistered(
       }
 
       // Attention markers (uniform solid red dots at bottom of candle_pane)
-      if (cfg.showAttention && cfg.attentionMap.size > 0) {
-        const dotY = Math.max(8, height - 10);
-        const radius = 4.5;
+      const attentionDateSet = new Set(Array.isArray(cfg.attentionDates) ? cfg.attentionDates : []);
+      if (cfg.showAttention && attentionDateSet.size > 0) {
+        const dotY = Math.max(top + 8, top + height - 14);
+        const radius = 5;
         let drawnDots = 0;
+        const samplePoints: Array<{ date: string; x: number; y: number }> = [];
         for (let i = from; i <= to; i += 1) {
-          const dStr = dataList[i] ? toTaipeiDateStr(dataList[i] as KLineData & { date?: string }) : undefined;
-          if (!dStr) continue;
-          const marker = cfg.attentionMap.get(dStr);
-          if (!marker) continue;
+          const dStr = dataList[i] ? getBarDateStr(dataList[i] as KLineData & { date?: string }) : undefined;
+          if (!dStr || !attentionDateSet.has(dStr)) continue;
           const x = xAxis.convertToPixel(i);
           if (!Number.isFinite(x)) continue;
           ctx.fillStyle = "#ef4444";
-          ctx.strokeStyle = "#0B0E14";
+          ctx.strokeStyle = "#0b0e14";
           ctx.lineWidth = 1;
           ctx.beginPath();
           ctx.arc(x, dotY, radius, 0, Math.PI * 2);
           ctx.fill();
           ctx.stroke();
           drawnDots += 1;
+          if (samplePoints.length < 5) {
+            samplePoints.push({ date: dStr, x: Math.round(x), y: Math.round(dotY) });
+          }
         }
         if (typeof window !== "undefined") {
-          (window as unknown as Record<string, number>).__lastDrawnAttentionDots = drawnDots;
+          (window as unknown as Record<string, unknown>).__lastDrawnAttentionDots = drawnDots;
+          (window as unknown as Record<string, unknown>).__lastDrawnAttentionDebug = {
+            matchedCount: drawnDots,
+            totalAttentionDates: attentionDateSet.size,
+            from,
+            to,
+            bounding: { left, top, width, height },
+            samplePoints,
+          };
         }
+      } else if (typeof window !== "undefined") {
+        (window as unknown as Record<string, unknown>).__lastDrawnAttentionDots = 0;
       }
 
       ctx.restore();
@@ -1134,6 +1144,11 @@ export function StockKlineTab({
     return set;
   }, [response]);
 
+  const attentionDates = useMemo(
+    () => attentionMarkers.map((mk) => mk.date.slice(0, 10)),
+    [attentionMarkers]
+  );
+
   const attentionMap = useMemo(() => {
     const m = new Map<string, StockAttentionMarker>();
     for (const mk of attentionMarkers) {
@@ -1552,7 +1567,7 @@ export function StockKlineTab({
           extendData: {
             showAttention: isDay && showAttention,
             showDisposition: isDay && showDisposition,
-            attentionMap,
+            attentionDates,
             dispositionPeriods,
           } satisfies MarkerOverlayConfig,
         },
@@ -1675,11 +1690,11 @@ export function StockKlineTab({
       extendData: {
         showAttention: isDay && showAttention,
         showDisposition: isDay && showDisposition,
-        attentionMap,
+        attentionDates,
         dispositionPeriods,
       } satisfies MarkerOverlayConfig,
     });
-  }, [isDay, showAttention, showDisposition, attentionMap, dispositionPeriods]);
+  }, [isDay, showAttention, showDisposition, attentionDates, dispositionPeriods]);
 
   // Update sub-pane 1 & sub-pane 2 indicators while preserving pane order
   useEffect(() => {

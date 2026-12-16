@@ -80,6 +80,8 @@ def _fetch_yahoo_twii_daily(range_str: str = "5y") -> list[dict[str, Any]]:
         highs = quote.get("high") or []
         lows = quote.get("low") or []
         closes = quote.get("close") or []
+        volumes = quote.get("volume") or []
+        today_tw = datetime.now(TAIPEI_TZ).date()
 
         by_date: dict[date, dict[str, Any]] = {}
         for idx, ts in enumerate(timestamps):
@@ -87,15 +89,20 @@ def _fetch_yahoo_twii_daily(range_str: str = "5y") -> list[dict[str, Any]]:
             h = highs[idx] if idx < len(highs) else None
             l = lows[idx] if idx < len(lows) else None
             c = closes[idx] if idx < len(closes) else None
+            v = volumes[idx] if idx < len(volumes) else None
             if None in (o, h, l, c):
                 continue
             dt = datetime.fromtimestamp(ts, tz=TAIPEI_TZ).date()
+            o_f, h_f, l_f, c_f = round(float(o), 2), round(float(h), 2), round(float(l), 2), round(float(c), 2)
+            # Filter out Yahoo Taiwan-holiday zero-volume flat bars
+            if dt < today_tw and (v is None or float(v) == 0.0) and (o_f == h_f == l_f == c_f):
+                continue
             by_date[dt] = {
                 "trade_date": dt,
-                "open": round(float(o), 2),
-                "high": round(float(h), 2),
-                "low": round(float(l), 2),
-                "close": round(float(c), 2),
+                "open": o_f,
+                "high": h_f,
+                "low": l_f,
+                "close": c_f,
             }
         return [by_date[d] for d in sorted(by_date.keys())]
     except Exception as exc:
