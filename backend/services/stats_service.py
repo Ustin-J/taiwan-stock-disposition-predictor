@@ -33,15 +33,12 @@ SIGNAL_LABELS: dict[str, str] = {
 
 
 def _is_convertible_bond(stock_id: str, stock_name: str) -> bool:
-    """Exclude convertible bonds (5-digit numeric codes or bond names) & warrants."""
+    """Exclude non-tradable securities (CBs, warrants, ETFs, preferreds); allow common stocks & TDRs."""
+    from backend.crawler.twse import is_tradable_stock_or_tdr
+
     sid = (stock_id or "").strip()
     name = (stock_name or "").strip()
-    if not sid:
-        return True
-    # Common Taiwan equities are 4-digit numeric codes; 5+ digit numeric codes are usually CBs
-    if sid.isdigit() and len(sid) != 4:
-        return True
-    if not sid.isdigit():
+    if not is_tradable_stock_or_tdr(sid):
         return True
     if "購" in name or "售" in name or "展" in name or "CB" in name.upper():
         return True

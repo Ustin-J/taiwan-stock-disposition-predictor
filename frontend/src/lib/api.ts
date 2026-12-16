@@ -97,8 +97,23 @@ export async function getPredictions(params: {
   return { data, source: "live" };
 }
 
-export async function refreshPredictions(): Promise<{ status: string; throttled?: boolean }> {
-  return fetchJsonWithTimeout<{ status: string; throttled?: boolean }>(
+export function isTdrStock(stockId: string, isTdr?: boolean): boolean {
+  return Boolean(isTdr) || /^91\d{4}$/.test(stockId.trim());
+}
+
+export interface RefreshPredictionsResponse {
+  status: string;
+  throttled?: boolean;
+  details?: {
+    twse_latest_date?: string;
+    tpex_latest_date?: string;
+    attentions_saved?: number;
+    dispositions_saved?: number;
+  };
+}
+
+export async function refreshPredictions(): Promise<RefreshPredictionsResponse> {
+  return fetchJsonWithTimeout<RefreshPredictionsResponse>(
     "/api/predictions/refresh",
     { method: "POST" },
     20000

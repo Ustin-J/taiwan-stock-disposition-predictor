@@ -20,7 +20,7 @@ from backend.crawler.twse import (
     extract_clause_info,
     extract_matching_interval,
     extract_offense_type,
-    is_common_stock_id,
+    is_tradable_stock_or_tdr,
     parse_date_range,
     parse_int,
     parse_number,
@@ -57,10 +57,20 @@ class TPExCrawler:
     def _get_json(
         self, url: str, params: Optional[dict[str, Any]] = None, retries: int = 2
     ) -> Any:
+        is_bulletin = "/www/zh-tw/bulletin/" in url
+        headers = {"Cache-Control": "no-cache", "Pragma": "no-cache"} if is_bulletin else None
         for attempt in range(retries):
             self._throttle()
+            req_params = dict(params) if params is not None else {}
+            if is_bulletin:
+                req_params["_"] = str(int(time.time() * 1000))
             try:
-                resp = self.session.get(url, params=params, timeout=self.timeout)
+                resp = self.session.get(
+                    url,
+                    params=req_params or None,
+                    headers=headers,
+                    timeout=self.timeout,
+                )
                 resp.raise_for_status()
                 return resp.json()
             except Exception as exc:
@@ -95,6 +105,7 @@ class TPExCrawler:
                 "endDate": end_date.strftime("%Y/%m/%d"),
                 "response": "json",
             },
+            retries=3,
         )
         rows = self._extract_rows(payload)
         if rows:
@@ -119,7 +130,7 @@ class TPExCrawler:
             if len(row) < 4:
                 continue
             stock_id = str(row[1]).strip()
-            if not is_common_stock_id(stock_id):
+            if not is_tradable_stock_or_tdr(stock_id):
                 continue
             stock_name = re.sub(r"\([^)]*\)$", "", str(row[2]).strip()).strip()
             warning_text = str(row[3]).strip()
@@ -139,7 +150,7 @@ class TPExCrawler:
             if len(row) < 6:
                 continue
             stock_id = str(row[1]).strip() if len(row) > 1 else ""
-            if not is_common_stock_id(stock_id):
+            if not is_tradable_stock_or_tdr(stock_id):
                 continue
             stock_name = re.sub(r"\([^)]*\)$", "", str(row[2]).strip()).strip()
             cum_count = parse_int(row[3], default=1) or 1
@@ -181,7 +192,7 @@ class TPExCrawler:
         results: list[dict[str, Any]] = []
         for item in items:
             stock_id = str(item.get("SecuritiesCompanyCode", "")).strip()
-            if not is_common_stock_id(stock_id):
+            if not is_tradable_stock_or_tdr(stock_id):
                 continue
             ann_date = parse_roc_or_iso_date(item.get("Date")) or end_date
             if ann_date < start_date or ann_date > end_date:
@@ -213,26 +224,13 @@ class TPExCrawler:
     def fetch_dispositions(
         self, start_date: date, end_date: date
     ) -> list[dict[str, Any]]:
-        """Fetch TPEx disposition announcements (上櫃處置有價證券), with retries & OpenAPI merge."""
+        """Fetch TPEx disposition announcements (上櫃處置有價證券), bulletin primary + OpenAPI fallback."""
         import time as pytime
 
         today = datetime.now(TAIPEI_TZ).date()
         merged: dict[tuple[str, date], dict[str, Any]] = {}
 
-        # 1. Fetch TPEx OpenAPI with up to 3 retries (1.5s interval)
-        openapi = None
-        for attempt in range(3):
-            openapi = self._get_json(f"{self.BASE_URL}/openapi/v1/tpex_disposal_information")
-            if isinstance(openapi, list) and len(openapi) > 0:
-                break
-            if attempt < 2:
-                pytime.sleep(1.5)
-        if isinstance(openapi, list):
-            for item in self._parse_disposition_openapi(openapi, today):
-                if item["end_date"] >= start_date or item["announce_date"] >= start_date:
-                    merged[(item["stock_id"], item["start_date"])] = item
-
-        # 2. Fetch bulletin/disposal with date range & retries, then merge
+        # 1. Primary: Fetch bulletin/disposal with date range, cache-busting, & retries
         rows: list[list[Any]] = []
         for attempt in range(3):
             payload = self._get_json(
@@ -251,6 +249,21 @@ class TPExCrawler:
         if rows:
             for item in self._parse_disposition_rows(rows, end_date, today):
                 merged[(item["stock_id"], item["start_date"])] = item
+
+        # 2. Fallback / supplement: Fetch TPEx OpenAPI without overwriting primary rows
+        openapi = None
+        for attempt in range(2):
+            openapi = self._get_json(f"{self.BASE_URL}/openapi/v1/tpex_disposal_information")
+            if isinstance(openapi, list) and len(openapi) > 0:
+                break
+            if attempt < 1:
+                pytime.sleep(1.0)
+        if isinstance(openapi, list):
+            for item in self._parse_disposition_openapi(openapi, today):
+                if item["end_date"] >= start_date or item["announce_date"] >= start_date:
+                    key = (item["stock_id"], item["start_date"])
+                    if key not in merged:
+                        merged[key] = item
 
         results = list(merged.values())
         upcoming_cnt = sum(1 for r in results if r["start_date"] > today)
@@ -271,7 +284,7 @@ class TPExCrawler:
                 continue
             ann_date = parse_roc_or_iso_date(row[1]) or default_date
             stock_id = str(row[2]).strip()
-            if not is_common_stock_id(stock_id):
+            if not is_tradable_stock_or_tdr(stock_id):
                 continue
             stock_name = re.sub(r"\([^)]*\)$", "", str(row[3]).strip()).strip()
             period_text = str(row[5]).strip()
@@ -318,7 +331,7 @@ class TPExCrawler:
         results: list[dict[str, Any]] = []
         for item in items:
             stock_id = str(item.get("SecuritiesCompanyCode", "")).strip()
-            if not is_common_stock_id(stock_id):
+            if not is_tradable_stock_or_tdr(stock_id):
                 continue
             ann_date = parse_roc_or_iso_date(item.get("Date")) or today
             period = str(item.get("DispositionPeriod", "")).strip()
@@ -387,7 +400,7 @@ class TPExCrawler:
             if len(row) < 9:
                 continue
             stock_id = str(row[0]).strip()
-            if not is_common_stock_id(stock_id):
+            if not is_tradable_stock_or_tdr(stock_id):
                 continue
             stock_name = str(row[1]).strip()
             close_p = parse_number(row[2])
@@ -435,7 +448,7 @@ class TPExCrawler:
         results: list[dict[str, Any]] = []
         for item in items:
             stock_id = str(item.get("SecuritiesCompanyCode", "")).strip()
-            if not is_common_stock_id(stock_id):
+            if not is_tradable_stock_or_tdr(stock_id):
                 continue
             close_p = parse_number(item.get("Close"))
             open_p = parse_number(item.get("Open"))

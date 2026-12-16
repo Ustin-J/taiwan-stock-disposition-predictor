@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
+  CheckCircle2,
   HelpCircle,
   Info,
   Pause,
@@ -10,7 +11,12 @@ import {
   RefreshCw,
   Search,
 } from "lucide-react";
-import { getPredictions, getRealtimeQuotes, refreshPredictions } from "@/lib/api";
+import {
+  getPredictions,
+  getRealtimeQuotes,
+  isTdrStock,
+  refreshPredictions,
+} from "@/lib/api";
 import { InitializingCard } from "@/components/InitializingCard";
 import { TradingFlagBadges } from "@/components/TradingFlagBadges";
 import type { DataSourceMode } from "@/lib/api";
@@ -25,6 +31,7 @@ import {
 } from "@/lib/format";
 import type {
   AlertItem,
+  MarketSyncStatus,
   MarketType,
   PredictionItem,
   PredictionRuleType,
@@ -86,6 +93,26 @@ function getScenarioBadgeMeta(item: PredictionItem): {
   }
 }
 
+function formatSyncTimeHHMM(val?: string | null): string | null {
+  if (!val) return null;
+  const trimmed = val.trim();
+  if (/^\d{2}:\d{2}$/.test(trimmed)) return trimmed;
+  const parsed = new Date(trimmed);
+  if (Number.isNaN(parsed.getTime())) return null;
+  return parsed.toLocaleTimeString("zh-TW", {
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
+}
+
+function formatMmDd(dateStr?: string | null): string {
+  if (!dateStr) return "—";
+  const match = dateStr.trim().match(/^\d{4}[-/](\d{2})[-/](\d{2})/);
+  if (match) return `${match[1]}/${match[2]}`;
+  return dateStr;
+}
+
 export function PredictionsTab({
   forceMock,
   onDataSourceChange,
@@ -110,9 +137,23 @@ export function PredictionsTab({
   const [isMarketOpen, setIsMarketOpen] = useState(false);
   const [isLiveQuote, setIsLiveQuote] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [refreshFeedback, setRefreshFeedback] = useState<{
+    message: string;
+    isError?: boolean;
+  } | null>(null);
+  const [marketSyncStatus, setMarketSyncStatus] = useState<MarketSyncStatus | null>(null);
   const [lastPolled, setLastPolled] = useState<string>("");
   const itemsRef = useRef<PredictionItem[]>([]);
   const isFetchingRef = useRef(false);
+  const feedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (feedbackTimerRef.current) {
+        clearTimeout(feedbackTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     itemsRef.current = items;
@@ -130,6 +171,7 @@ export function PredictionsTab({
       });
       setItems(res.data.items);
       setDataDate(res.data.data_date);
+      setMarketSyncStatus(res.data.market_sync_status ?? null);
       setIsInitializing(Boolean(res.data.is_initializing));
       setSyncMessage(res.data.sync_message || "");
       setIsMarketOpen(Boolean(res.data.is_market_open));
@@ -152,15 +194,44 @@ export function PredictionsTab({
     }
   }, [market, ruleType, sortBy, showAll, search, onDataSourceChange, onMarketOpenChange, onLiveQuoteChange, onLastPolledChange]);
 
+  const showFeedback = useCallback((message: string, isError = false) => {
+    if (feedbackTimerRef.current) {
+      clearTimeout(feedbackTimerRef.current);
+    }
+    setRefreshFeedback({ message, isError });
+    feedbackTimerRef.current = setTimeout(() => {
+      setRefreshFeedback(null);
+      feedbackTimerRef.current = null;
+    }, 5000);
+  }, []);
+
   const handleManualRefresh = useCallback(async () => {
     setRefreshing(true);
     try {
-      await refreshPredictions().catch(() => {});
-      await fetchPredictions();
+      const res = await refreshPredictions();
+      await fetchPredictions(true);
+      if (res.throttled) {
+        showFeedback("公告剛同步過，已為您重新載入最新預測資料");
+      } else if (res.details) {
+        const twseDate = formatMmDd(res.details.twse_latest_date);
+        const tpexDate = formatMmDd(res.details.tpex_latest_date);
+        const attCount = res.details.attentions_saved ?? 0;
+        const dispCount = res.details.dispositions_saved ?? 0;
+        showFeedback(
+          `公告同步完成｜上市最新 ${twseDate}、上櫃最新 ${tpexDate}，新增注意 ${attCount} 筆、處置 ${dispCount} 筆`
+        );
+      } else {
+        showFeedback("公告同步完成，已重新載入最新預測資料");
+      }
+    } catch (err) {
+      showFeedback(
+        `更新公告失敗：${err instanceof Error ? err.message : String(err)}`,
+        true
+      );
     } finally {
       setRefreshing(false);
     }
-  }, [fetchPredictions]);
+  }, [fetchPredictions, showFeedback]);
 
   useEffect(() => {
     fetchPredictions();
@@ -450,18 +521,42 @@ export function PredictionsTab({
       </div>
 
       {/* Summary Strip */}
-      <div className="flex items-center justify-between text-xs text-slate-400 px-1">
-        <div>
-          資料基準日：
-          <span className="font-mono text-slate-200">
-            {loading || isInitializing ? "同步中..." : dataDate || "—"}
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 text-xs text-slate-400 px-1">
+        <div className="flex flex-wrap items-center gap-y-1">
+          <span>
+            資料基準日：
+            <span className="font-mono text-slate-200">
+              {loading || isInitializing ? "同步中..." : dataDate || "—"}
+            </span>
           </span>
           <span className="mx-2 text-slate-700">|</span>
-          聽牌監控標的：
-          <span className="font-mono text-amber-400 font-semibold">
-            {loading || isInitializing ? "—" : items.length}
-          </span>{" "}
-          檔
+          <span>
+            聽牌監控標的：
+            <span className="font-mono text-amber-400 font-semibold">
+              {loading || isInitializing ? "—" : items.length}
+            </span>{" "}
+            檔
+          </span>
+          <span className="mx-2 text-slate-700">|</span>
+          <span className="font-mono text-[11px] text-slate-400">
+            上市公告：
+            <span className="text-slate-200">
+              {marketSyncStatus?.twse_latest_date || "—"}
+            </span>
+            {(() => {
+              const t = formatSyncTimeHHMM(marketSyncStatus?.twse_last_sync_at);
+              return t ? <span className="text-slate-500"> ({t}同步)</span> : null;
+            })()}
+            <span className="mx-1.5 text-slate-700">｜</span>
+            上櫃公告：
+            <span className="text-slate-200">
+              {marketSyncStatus?.tpex_latest_date || "—"}
+            </span>
+            {(() => {
+              const t = formatSyncTimeHHMM(marketSyncStatus?.tpex_last_sync_at);
+              return t ? <span className="text-slate-500"> ({t}同步)</span> : null;
+            })()}
+          </span>
         </div>
         {lastPolled && (
           <div className="font-mono text-[11px] text-slate-500">
@@ -469,6 +564,23 @@ export function PredictionsTab({
           </div>
         )}
       </div>
+
+      {refreshFeedback && (
+        <div
+          className={`px-4 py-2.5 rounded-lg border text-xs flex items-center gap-2 transition-all ${
+            refreshFeedback.isError
+              ? "bg-red-500/15 border-red-500/40 text-red-300"
+              : "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
+          }`}
+        >
+          {refreshFeedback.isError ? (
+            <AlertTriangle className="w-4 h-4 shrink-0 text-red-400" />
+          ) : (
+            <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
+          )}
+          <span className="font-medium">{refreshFeedback.message}</span>
+        </div>
+      )}
 
       {/* 四大處置觸發情境速查橫幅 */}
       <div className="rounded-xl bg-slate-900/70 border border-amber-500/30 px-3.5 py-2.5 text-xs flex flex-wrap items-center gap-x-4 gap-y-2">
@@ -551,17 +663,22 @@ export function PredictionsTab({
                       }`}
                     >
                       {/* Stock */}
-                      <td className="py-3 px-4 sticky left-0 z-10 bg-[#12161F]">
+                      <td className="py-3 px-4 sticky left-0 z-10 bg-[#12161F] min-w-[230px]">
                         <div className="flex items-center gap-1.5 flex-wrap">
                           <span className="font-bold text-slate-100 text-sm whitespace-nowrap">
                             {item.stock_name}
                           </span>
-                          <span className="font-mono text-slate-400 whitespace-nowrap">
+                          <span className="font-mono text-slate-400 whitespace-nowrap tabular-nums">
                             {item.stock_id}
                           </span>
-                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700 leading-none">
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700 leading-none whitespace-nowrap">
                             {formatMarketLabel(item.market)}
                           </span>
+                          {isTdrStock(item.stock_id, item.is_tdr) && (
+                            <span className="bg-indigo-500/20 text-indigo-300 border border-indigo-400/40 px-1 py-0.5 rounded text-[10px] font-semibold leading-none whitespace-nowrap">
+                              DR
+                            </span>
+                          )}
                           <TradingFlagBadges flags={item.trading_flags} />
                         </div>
                         <div className="text-[11px] text-slate-500 mt-0.5">
@@ -630,7 +747,11 @@ export function PredictionsTab({
                           {(item.reason_tags || []).map((tag) => (
                             <span
                               key={tag}
-                              className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold whitespace-nowrap ${getReasonTagBadgeClass(tag)}`}
+                              className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold whitespace-nowrap ${
+                                tag === "溢折價"
+                                  ? "bg-indigo-500/15 text-indigo-300 border-indigo-400/35"
+                                  : getReasonTagBadgeClass(tag)
+                              }`}
                             >
                               {tag}
                             </span>

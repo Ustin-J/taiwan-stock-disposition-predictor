@@ -10,7 +10,7 @@ from typing import Any, Optional
 import requests
 import urllib3
 
-from backend.crawler.twse import DEFAULT_HEADERS, is_common_stock_id, parse_int
+from backend.crawler.twse import DEFAULT_HEADERS, is_tradable_stock_or_tdr, parse_int
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
@@ -63,7 +63,7 @@ def _fetch_twse_issued_shares() -> dict[str, int]:
             return out
         for item in items:
             sid = str(item.get("公司代號", "")).strip()
-            if not is_common_stock_id(sid):
+            if not is_tradable_stock_or_tdr(sid):
                 continue
             issued = parse_int(item.get("已發行普通股數或TDR原股發行股數"))
             paid_in = parse_int(item.get("實收資本額"))
@@ -91,7 +91,7 @@ def _fetch_tpex_issued_shares() -> dict[str, int]:
             return out
         for item in items:
             sid = str(item.get("SecuritiesCompanyCode", "")).strip()
-            if not is_common_stock_id(sid):
+            if not is_tradable_stock_or_tdr(sid):
                 continue
             issued = parse_int(item.get("IssueShares"))
             paid_in = parse_int(item.get("Paidin.Capital.NTDollars"))

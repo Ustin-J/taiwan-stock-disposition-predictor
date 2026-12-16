@@ -88,7 +88,15 @@ export interface PredictionItem {
   ma20_slope: number;
   bb_position: number;
   trading_flags?: TradingFlags | null;
+  is_tdr?: boolean;
   updated_at: string;
+}
+
+export interface MarketSyncStatus {
+  twse_latest_date?: string | null;
+  tpex_latest_date?: string | null;
+  twse_last_sync_at?: string | null;
+  tpex_last_sync_at?: string | null;
 }
 
 export interface PredictionsResponse {
@@ -98,6 +106,7 @@ export interface PredictionsResponse {
   live_quote_count?: number;
   total: number;
   items: PredictionItem[];
+  market_sync_status?: MarketSyncStatus;
   is_initializing?: boolean;
   sync_message?: string;
 }
@@ -131,6 +140,7 @@ export interface DispositionItem {
   extended_detail?: string | null;
   disposition_periods?: { start_date: string; end_date: string; label?: string }[];
   trading_flags?: TradingFlags | null;
+  is_tdr?: boolean;
   updated_at: string;
 }
 

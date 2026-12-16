@@ -8,7 +8,7 @@ import {
   Lock,
   Unlock,
 } from "lucide-react";
-import { getDailyReport } from "@/lib/api";
+import { getDailyReport, isTdrStock } from "@/lib/api";
 import { InitializingCard } from "@/components/InitializingCard";
 import { TradingFlagBadges } from "@/components/TradingFlagBadges";
 import type { DataSourceMode } from "@/lib/api";
@@ -175,15 +175,20 @@ export function DailyReportTab({
                 <div key={item.stock_id} className="p-4 hover:bg-[#181D29]">
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 flex-wrap">
-                      <span className="font-bold text-slate-100 text-sm">
+                      <span className="font-bold text-slate-100 text-sm whitespace-nowrap">
                         {item.stock_name}
                       </span>
-                      <span className="font-mono text-xs text-slate-400">
+                      <span className="font-mono text-xs text-slate-400 whitespace-nowrap tabular-nums">
                         {item.stock_id}
                       </span>
-                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700 leading-none">
+                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700 leading-none whitespace-nowrap">
                         {formatMarketLabel(item.market)}
                       </span>
+                      {isTdrStock(item.stock_id) && (
+                        <span className="bg-indigo-500/20 text-indigo-300 border border-indigo-400/40 px-1 py-0.5 rounded text-[10px] font-semibold leading-none whitespace-nowrap">
+                          DR
+                        </span>
+                      )}
                       <TradingFlagBadges flags={item.trading_flags} />
                     </div>
                     <div className="flex items-center gap-1.5">
@@ -232,15 +237,20 @@ export function DailyReportTab({
                 >
                   <div>
                     <div className="flex items-center gap-1.5 flex-wrap">
-                      <span className="font-bold text-slate-100 text-sm">
+                      <span className="font-bold text-slate-100 text-sm whitespace-nowrap">
                         {item.stock_name}
                       </span>
-                      <span className="font-mono text-xs text-slate-400">
+                      <span className="font-mono text-xs text-slate-400 whitespace-nowrap tabular-nums">
                         {item.stock_id}
                       </span>
-                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700 leading-none">
+                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700 leading-none whitespace-nowrap">
                         {formatMarketLabel(item.market)} · {item.matching_interval_min}分盤
                       </span>
+                      {isTdrStock(item.stock_id) && (
+                        <span className="bg-indigo-500/20 text-indigo-300 border border-indigo-400/40 px-1 py-0.5 rounded text-[10px] font-semibold leading-none whitespace-nowrap">
+                          DR
+                        </span>
+                      )}
                       <TradingFlagBadges flags={item.trading_flags} />
                     </div>
                     <div className="mt-1 text-xs text-slate-400 font-mono">
@@ -292,17 +302,22 @@ export function DailyReportTab({
             <tbody className="divide-y divide-[#1F2737] text-xs">
               {report.new_attentions.map((item) => (
                 <tr key={item.stock_id} className="hover:bg-[#181D29]">
-                  <td className="py-2.5 px-4">
+                  <td className="py-2.5 px-4 min-w-[220px]">
                     <div className="flex items-center gap-1.5 flex-wrap">
-                      <span className="font-bold text-slate-100">
+                      <span className="font-bold text-slate-100 whitespace-nowrap">
                         {item.stock_name}
                       </span>
-                      <span className="font-mono text-slate-400">
+                      <span className="font-mono text-slate-400 whitespace-nowrap tabular-nums">
                         {item.stock_id}
                       </span>
-                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700 leading-none">
+                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700 leading-none whitespace-nowrap">
                         {formatMarketLabel(item.market)}
                       </span>
+                      {isTdrStock(item.stock_id) && (
+                        <span className="bg-indigo-500/20 text-indigo-300 border border-indigo-400/40 px-1 py-0.5 rounded text-[10px] font-semibold leading-none whitespace-nowrap">
+                          DR
+                        </span>
+                      )}
                       <TradingFlagBadges flags={item.trading_flags} />
                     </div>
                   </td>

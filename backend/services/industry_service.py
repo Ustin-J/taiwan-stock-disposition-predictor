@@ -13,7 +13,7 @@ from typing import Any, Optional
 import requests
 import urllib3
 
-from backend.crawler.twse import DEFAULT_HEADERS
+from backend.crawler.twse import DEFAULT_HEADERS, is_tradable_stock_or_tdr
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
@@ -162,7 +162,7 @@ def refresh_industry_map(force: bool = False) -> dict[str, str]:
         if isinstance(rows, list):
             for row in rows:
                 sid = str(row.get("公司代號") or "").strip()
-                if not sid:
+                if not is_tradable_stock_or_tdr(sid):
                     continue
                 name = str(row.get("公司簡稱") or "").strip()
                 ind = _map_industry_code(row.get("產業別"))
@@ -182,7 +182,7 @@ def refresh_industry_map(force: bool = False) -> dict[str, str]:
         if isinstance(rows, list):
             for row in rows:
                 sid = str(row.get("SecuritiesCompanyCode") or "").strip()
-                if not sid:
+                if not is_tradable_stock_or_tdr(sid):
                     continue
                 name = str(row.get("CompanyAbbreviation") or "").strip()
                 ind = _map_industry_code(row.get("SecuritiesIndustryCode"))

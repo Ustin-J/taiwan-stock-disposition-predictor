@@ -11,7 +11,7 @@ from bs4 import BeautifulSoup
 import requests
 import urllib3
 
-from backend.crawler.twse import DEFAULT_HEADERS, is_common_stock_id, parse_int
+from backend.crawler.twse import DEFAULT_HEADERS, is_tradable_stock_or_tdr, parse_int
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
@@ -72,7 +72,7 @@ def _fetch_twse_margin(session: requests.Session) -> dict[str, tuple[bool, bool]
                 if len(row) < 16:
                     continue
                 sid = str(row[0]).strip()
-                if not is_common_stock_id(sid):
+                if not is_tradable_stock_or_tdr(sid):
                     continue
                 margin_quota = parse_int(row[7], default=0) or 0
                 short_quota = parse_int(row[13], default=0) or 0
@@ -100,7 +100,7 @@ def _fetch_tpex_margin(session: requests.Session) -> dict[str, tuple[bool, bool]
         out: dict[str, tuple[bool, bool]] = {}
         for item in items:
             sid = str(item.get("SecuritiesCompanyCode") or "").strip()
-            if not is_common_stock_id(sid):
+            if not is_tradable_stock_or_tdr(sid):
                 continue
             margin_quota = parse_int(item.get("MarginPurchaseQuota"), default=0) or 0
             short_quota = parse_int(item.get("ShortSaleQuota"), default=0) or 0
@@ -126,7 +126,7 @@ def _fetch_twse_day_trade(session: requests.Session) -> set[str]:
         if isinstance(items, list):
             for item in items:
                 sid = str(item.get("Code") or "").strip()
-                if not is_common_stock_id(sid):
+                if not is_tradable_stock_or_tdr(sid):
                     continue
                 susp = str(item.get("Suspension") or "").strip()
                 if not susp or "暫停" not in susp:
@@ -150,7 +150,7 @@ def _fetch_twse_day_trade(session: requests.Session) -> set[str]:
                     if len(row) < 3:
                         continue
                     sid = str(row[0]).strip()
-                    if not is_common_stock_id(sid):
+                    if not is_tradable_stock_or_tdr(sid):
                         continue
                     susp = str(row[2] or "").strip()
                     if not susp or "暫停" not in susp:
@@ -187,7 +187,7 @@ def _fetch_tpex_day_trade(session: requests.Session) -> set[str]:
                 if len(row) < 3:
                     continue
                 sid = str(row[0]).strip()
-                if not is_common_stock_id(sid):
+                if not is_tradable_stock_or_tdr(sid):
                     continue
                 susp = str(row[2] or "").strip()
                 if susp != "Y" and "暫停" not in susp:
@@ -222,7 +222,7 @@ def _fetch_taifex_futures(session: requests.Session) -> dict[str, str]:
             tds = [td.get_text(strip=True) for td in tr.select("td")]
             if len(tds) >= 5 and "是股票期貨標的" in tds[4]:
                 sid = tds[2].strip()
-                if not is_common_stock_id(sid):
+                if not is_tradable_stock_or_tdr(sid):
                     continue
                 name = tds[3].strip()
                 if sid not in out:

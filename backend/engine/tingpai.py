@@ -68,12 +68,29 @@ def _get_official_tingpai_map() -> dict[str, dict[str, Any]]:
     return dict(merged)
 
 
+_TDR_PREMIUM_DISCOUNT_KEYWORDS = ("存託憑證", "溢價", "折價")
+
+
+def _is_tdr(stock_id: str) -> bool:
+    """Return True if stock_id is a Taiwan Depositary Receipt (91xxxx)."""
+    return bool(re.fullmatch(r"91\d{4}", (stock_id or "").strip()))
+
+
 def _is_clause_1_to_8(row: AttentionHistory) -> bool:
-    """Only Clauses 1-8 count toward disposition; Clauses 9-14 (daytrade/PE/etc.) do not."""
+    """Only Clauses 1-8 (and TDR-specific clauses such as Clause 11) count toward disposition."""
     if row.clause_code is not None and 1 <= row.clause_code <= 8:
         return True
     reason = row.reason or ""
-    return bool(re.search(r"第([一二三四五六七八]|[1-8])款", reason))
+    if re.search(r"第([一二三四五六七八]|[1-8])款", reason):
+        return True
+    if _is_tdr(row.stock_id) and (
+        row.clause_code == 11
+        or "第十一款" in reason
+        or "第11款" in reason
+        or any(k in reason for k in _TDR_PREMIUM_DISCOUNT_KEYWORDS)
+    ):
+        return True
+    return False
 
 
 def _classify_offense(db: Session, stock_id: str, ref_date: date) -> tuple[str, int, int]:
@@ -198,13 +215,14 @@ def _calculate_trigger_price_and_volume(
     vol_price_met = False
     vol_price_unreachable = False
 
-    if len(complete_quotes) >= 6:
-        p_prev = float(complete_quotes[-1].close)
-        c_d1 = float(complete_quotes[-5].close)
+    valid_quotes = [q for q in complete_quotes if q.close is not None and float(q.close) > 0]
+    if len(valid_quotes) >= 6:
+        p_prev = float(valid_quotes[-1].close)
+        c_d1 = float(valid_quotes[-5].close)
         sum_5d_pct = 0.0
         for idx in range(-5, 0):
-            c_i = float(complete_quotes[idx].close)
-            c_prev = float(complete_quotes[idx - 1].close)
+            c_i = float(valid_quotes[idx].close)
+            c_prev = float(valid_quotes[idx - 1].close)
             if c_prev > 0:
                 sum_5d_pct += ((c_i - c_prev) / c_prev) * 100.0
 
@@ -253,7 +271,7 @@ def _calculate_trigger_price_and_volume(
             else:
                 trigger_price_note = ""
     else:
-        p_prev = float(complete_quotes[-1].close) if complete_quotes else current_price
+        p_prev = float(valid_quotes[-1].close) if valid_quotes else current_price
         trigger_price = round(p_prev * 1.098, 2)
         trigger_price_note = ""
         trigger_rule_tag = "日線不足"
@@ -674,8 +692,10 @@ def evaluate_predictions(
             status_light = "GREEN"
 
         reason_tags: list[str] = []
+        all_att_reasons = " ".join((r.reason or "") for r in date_map.values())
+        u_reason = (upcoming_disp.reason or "") if (is_upcoming and upcoming_disp) else ""
+        combined_reason_text = f"{u_reason} {official_warn} {all_att_reasons}"
         if is_upcoming and upcoming_disp:
-            u_reason = upcoming_disp.reason or ""
             if "當日沖銷" in u_reason or "沖銷" in u_reason or "當沖" in u_reason or stock_id in day_trade_att_ids:
                 reason_tags.append("當沖過高")
             pre_u = [q for q in quotes if q.trade_date < upcoming_disp.start_date and q.close and float(q.close) > 0]
@@ -699,6 +719,9 @@ def evaluate_predictions(
                 reason_tags.append("跌太兇")
             else:
                 reason_tags.append("漲太兇")
+        if any(k in combined_reason_text for k in _TDR_PREMIUM_DISCOUNT_KEYWORDS):
+            if "溢折價" not in reason_tags:
+                reason_tags.append("溢折價")
         if not reason_tags:
             reason_tags.append("其他異常")
 
@@ -776,6 +799,7 @@ def evaluate_predictions(
                 "ma20_slope": ma20_slope,
                 "bb_position": bb_position,
                 "trading_flags": get_trading_flags(stock_id),
+                "is_tdr": _is_tdr(stock_id),
                 "updated_at": _taipei_now_iso(),
             }
         )

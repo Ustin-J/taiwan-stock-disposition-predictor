@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Flame, Search } from "lucide-react";
-import { getDispositions } from "@/lib/api";
+import { getDispositions, isTdrStock } from "@/lib/api";
 import { InitializingCard } from "@/components/InitializingCard";
 import { TradingFlagBadges } from "@/components/TradingFlagBadges";
 import type { DataSourceMode } from "@/lib/api";
@@ -336,17 +336,22 @@ export function DispositionsTab({
                       }`}
                     >
                       {/* Stock */}
-                      <td className="py-3 px-4 sticky left-0 z-10 bg-[#12161F]">
+                      <td className="py-3 px-4 sticky left-0 z-10 bg-[#12161F] min-w-[230px]">
                         <div className="flex items-center gap-1.5 flex-wrap">
                           <span className="font-bold text-slate-100 text-sm whitespace-nowrap">
                             {item.stock_name}
                           </span>
-                          <span className="font-mono text-slate-400 whitespace-nowrap">
+                          <span className="font-mono text-slate-400 whitespace-nowrap tabular-nums">
                             {item.stock_id}
                           </span>
-                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700 leading-none">
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700 leading-none whitespace-nowrap">
                             {formatMarketLabel(item.market)}
                           </span>
+                          {isTdrStock(item.stock_id, item.is_tdr) && (
+                            <span className="bg-indigo-500/20 text-indigo-300 border border-indigo-400/40 px-1 py-0.5 rounded text-[10px] font-semibold leading-none whitespace-nowrap">
+                              DR
+                            </span>
+                          )}
                           <TradingFlagBadges flags={item.trading_flags} />
                         </div>
                         <div className="text-[11px] text-slate-500 mt-0.5 max-w-xs truncate" title={item.reason}>
@@ -372,7 +377,11 @@ export function DispositionsTab({
                           {(item.reason_tags || []).map((tag) => (
                             <span
                               key={tag}
-                              className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold whitespace-nowrap ${getReasonTagBadgeClass(tag)}`}
+                              className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold whitespace-nowrap ${
+                                tag === "溢折價"
+                                  ? "bg-indigo-500/15 text-indigo-300 border-indigo-400/35"
+                                  : getReasonTagBadgeClass(tag)
+                              }`}
                             >
                               {tag}
                             </span>

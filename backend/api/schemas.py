@@ -65,6 +65,7 @@ class PredictionItem(BaseModel):
     ma20_slope: Optional[float] = None
     bb_position: Optional[float] = None
     trading_flags: Optional[TradingFlags] = None
+    is_tdr: bool = False
     updated_at: str
 
 
@@ -77,6 +78,7 @@ class PredictionsResponse(BaseModel):
     items: list[PredictionItem]
     is_initializing: bool = False
     sync_message: str = ""
+    market_sync_status: Optional[dict[str, Any]] = None
 
 
 # 2. GET /api/dispositions
@@ -115,6 +117,7 @@ class DispositionItem(BaseModel):
     extended_detail: Optional[str] = None
     disposition_periods: list[DispositionPeriodItem] = Field(default_factory=list)
     trading_flags: Optional[TradingFlags] = None
+    is_tdr: bool = False
     updated_at: str
 
 
@@ -145,6 +148,7 @@ class NewDispositionItem(BaseModel):
     base_close_price: Optional[float] = None
     reason: str
     trading_flags: Optional[TradingFlags] = None
+    is_tdr: bool = False
 
 
 class UpcomingReleaseItem(BaseModel):
@@ -157,6 +161,7 @@ class UpcomingReleaseItem(BaseModel):
     cumulative_return_pct: float
     current_price: float
     trading_flags: Optional[TradingFlags] = None
+    is_tdr: bool = False
 
 
 class NewAttentionItem(BaseModel):
@@ -170,6 +175,7 @@ class NewAttentionItem(BaseModel):
     turnover_rate: Optional[float] = None
     reason: str
     trading_flags: Optional[TradingFlags] = None
+    is_tdr: bool = False
 
 
 class TriggeredAlertSummaryItem(BaseModel):
@@ -180,6 +186,7 @@ class TriggeredAlertSummaryItem(BaseModel):
     title: str
     message: str
     triggered_at: str
+    is_tdr: bool = False
 
 
 class DailyReportResponse(BaseModel):

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import threading
 import time as pytime
 from datetime import date, datetime, timedelta, timezone
@@ -43,17 +44,36 @@ from backend.engine.alerts_engine import (
 )
 from backend.engine.indicators import update_quote_indicators
 from backend.engine.stats_engine import compute_disposition_performance
-from backend.engine.tingpai import evaluate_predictions, is_taiwan_market_open
+from backend.engine.tingpai import (
+    evaluate_predictions,
+    invalidate_official_tingpai_cache,
+    is_taiwan_market_open,
+)
 from backend.services.double_blade import get_double_blade_pairs, get_pair_detail
 from backend.services.stats_service import compute_signal_backtest
 from backend.services.volume_spike_monitor import volume_spike_monitor
+from backend import sync_state as sync_state_mod
 from backend.sync_state import get_sync_state
 
 TZ_TAIPEI = timezone(timedelta(hours=8))
 
 _REFRESH_LOCK = threading.Lock()
 _LAST_REFRESH_TS = 0.0
-_REFRESH_COOLDOWN_SEC = 30.0
+_REFRESH_COOLDOWN_SEC = 2.0
+
+
+def _is_tdr(stock_id: str) -> bool:
+    """Return True if stock_id is a Taiwan Depositary Receipt (91xxxx)."""
+    return bool(re.fullmatch(r"91\d{4}", (stock_id or "").strip()))
+
+
+def _get_market_sync_status() -> dict[str, Any]:
+    """Safely read dual-market announcement sync status from sync_state."""
+    fn = getattr(sync_state_mod, "get_announcement_sync_status", None)
+    if callable(fn):
+        res = fn()
+        return res if isinstance(res, dict) else {}
+    return {}
 
 public_router = APIRouter(prefix="/api")
 router = APIRouter(prefix="/api", dependencies=[Depends(require_auth)])
@@ -134,6 +154,7 @@ def get_predictions(
             "items": [],
             "is_initializing": True,
             "sync_message": sync["sync_message"],
+            "market_sync_status": _get_market_sync_status(),
         }
     res = evaluate_predictions(
         db=db,
@@ -146,12 +167,13 @@ def get_predictions(
     sync = get_sync_state()
     res["is_initializing"] = sync["is_initializing"]
     res["sync_message"] = sync["sync_message"]
+    res["market_sync_status"] = _get_market_sync_status()
     return res
 
 
 @router.post("/predictions/refresh")
 def refresh_predictions_announcements(db: Session = Depends(get_db)) -> dict[str, Any]:
-    """Manually refresh TWSE/TPEx disposition & warning announcements (30s throttle)."""
+    """Manually refresh TWSE/TPEx disposition & warning announcements (2s debounce)."""
     global _LAST_REFRESH_TS
     now_ts = pytime.monotonic()
     with _REFRESH_LOCK:
@@ -166,7 +188,14 @@ def refresh_predictions_announcements(db: Session = Depends(get_db)) -> dict[str
 
     from backend.crawler.scheduler import run_announcement_sync
 
-    details = run_announcement_sync(db=db)
+    invalidate_official_tingpai_cache()
+    raw_details = run_announcement_sync(db=db) or {}
+    market_sync = _get_market_sync_status()
+    details = dict(raw_details)
+    details.setdefault("twse_latest_date", market_sync.get("twse_latest_date"))
+    details.setdefault("tpex_latest_date", market_sync.get("tpex_latest_date"))
+    details.setdefault("attentions_saved", raw_details.get("attentions_saved", 0))
+    details.setdefault("dispositions_saved", raw_details.get("dispositions_saved", 0))
     return {
         "status": "ok",
         "throttled": False,
@@ -446,6 +475,9 @@ def _compute_dispositions_payload(
                         disp_reason_tags.append("漲太兇")
                     elif pre_6d_ret < 0:
                         disp_reason_tags.append("跌太兇")
+        if any(k in reason_text for k in ("存託憑證", "溢價", "折價")):
+            if "溢折價" not in disp_reason_tags:
+                disp_reason_tags.append("溢折價")
         if not disp_reason_tags:
             disp_reason_tags.append("其他異常")
 
@@ -482,6 +514,7 @@ def _compute_dispositions_payload(
                 "extended_detail": extended_detail,
                 "disposition_periods": disposition_periods,
                 "trading_flags": get_trading_flags(stock_id),
+                "is_tdr": _is_tdr(stock_id),
                 "updated_at": _taipei_now_iso(),
             }
         )
@@ -587,6 +620,7 @@ def get_daily_report(
             "base_close_price": d.base_close_price,
             "reason": d.reason,
             "trading_flags": get_trading_flags(d.stock_id),
+            "is_tdr": _is_tdr(d.stock_id),
         }
         for d in new_disps
     ]
@@ -625,6 +659,7 @@ def get_daily_report(
                     "cumulative_return_pct": cum_ret,
                     "current_price": round(curr_p, 2),
                     "trading_flags": get_trading_flags(d.stock_id),
+                    "is_tdr": _is_tdr(d.stock_id),
                 }
             )
     upcoming_releases_list.sort(key=lambda x: x["remaining_days"])
@@ -649,6 +684,7 @@ def get_daily_report(
             "turnover_rate": a.turnover_rate,
             "reason": a.reason,
             "trading_flags": get_trading_flags(a.stock_id),
+            "is_tdr": _is_tdr(a.stock_id),
         }
         for a in attentions
     ]
@@ -674,6 +710,7 @@ def get_daily_report(
             )
             .astimezone(TZ_TAIPEI)
             .isoformat(timespec="seconds"),
+            "is_tdr": _is_tdr(a.stock_id),
         }
         for a in alerts
     ]

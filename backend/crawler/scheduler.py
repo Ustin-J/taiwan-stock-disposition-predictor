@@ -49,19 +49,31 @@ def run_daily_sync(
         quotes = twse.fetch_daily_quotes_all() + tpex.fetch_daily_quotes_all()
         quotes_saved = bulk_upsert_daily_quotes(session, quotes)
 
-        attentions = twse.fetch_attention_notices(att_lookback_start, eff_date) + (
-            tpex.fetch_attention_notices(att_lookback_start, eff_date)
-        )
-        attentions_saved = bulk_upsert_attention_history(session, attentions)
+        twse_attentions = twse.fetch_attention_notices(att_lookback_start, eff_date)
+        tpex_attentions = tpex.fetch_attention_notices(att_lookback_start, eff_date)
+        attentions_saved = bulk_upsert_attention_history(session, twse_attentions + tpex_attentions)
 
-        dispositions = twse.fetch_dispositions(disp_lookback_start, eff_date) + (
-            tpex.fetch_dispositions(disp_lookback_start, eff_date)
-        )
-        dispositions_saved = bulk_upsert_disposition_history(session, dispositions)
+        twse_dispositions = twse.fetch_dispositions(disp_lookback_start, eff_date)
+        tpex_dispositions = tpex.fetch_dispositions(disp_lookback_start, eff_date)
+        dispositions_saved = bulk_upsert_disposition_history(session, twse_dispositions + tpex_dispositions)
 
         refresh_disposition_active_flags(session, eff_date)
         populate_disposition_base_prices(session)
         indicators_updated = compute_all_indicators(session)
+
+        from backend.sync_state import update_announcement_sync_status
+
+        sync_ts = datetime.now(TAIPEI_TZ).isoformat()
+        update_announcement_sync_status(
+            twse_latest_date=_max_announce_date(twse_attentions + twse_dispositions),
+            tpex_latest_date=_max_announce_date(tpex_attentions + tpex_dispositions),
+            twse_last_sync_at=sync_ts,
+            tpex_last_sync_at=sync_ts,
+            twse_att_count=len(twse_attentions),
+            tpex_att_count=len(tpex_attentions),
+            twse_disp_count=len(twse_dispositions),
+            tpex_disp_count=len(tpex_dispositions),
+        )
 
         result = {
             "sync_date": eff_date.isoformat(),
@@ -77,15 +89,22 @@ def run_daily_sync(
             session.close()
 
 
+def _max_announce_date(rows: list[dict[str, Any]]) -> Optional[str]:
+    dates = [r["announce_date"] for r in rows if r.get("announce_date") is not None]
+    return max(dates).isoformat() if dates else None
+
+
 def run_announcement_sync(
     db: Optional[Session] = None,
     target_date: Optional[date] = None,
     att_lookback_days: int = 45,
     disp_lookback_days: int = 45,
 ) -> dict[str, Any]:
-    """Lightweight sync for 17:00-21:00 post-market announcements & manual refresh."""
+    """Lightweight sync for post-market announcements & manual refresh."""
+    from backend.crawler.realtime import invalidate_realtime_cache
     from backend.engine.alerts_engine import evaluate_all_alerts
     from backend.engine.tingpai import invalidate_official_tingpai_cache
+    from backend.sync_state import update_announcement_sync_status
 
     owns_session = db is None
     session = db if db is not None else SessionLocal()
@@ -95,25 +114,46 @@ def run_announcement_sync(
 
     try:
         invalidate_official_tingpai_cache()
+        invalidate_realtime_cache()
         twse = TWSECrawler(rate_limit_sec=0.3)
         tpex = TPExCrawler(rate_limit_sec=0.3)
 
-        attentions = twse.fetch_attention_notices(att_lookback_start, eff_date) + (
-            tpex.fetch_attention_notices(att_lookback_start, eff_date)
+        twse_attentions = twse.fetch_attention_notices(att_lookback_start, eff_date)
+        tpex_attentions = tpex.fetch_attention_notices(att_lookback_start, eff_date)
+        attentions_saved = bulk_upsert_attention_history(
+            session, twse_attentions + tpex_attentions
         )
-        attentions_saved = bulk_upsert_attention_history(session, attentions)
 
-        dispositions = twse.fetch_dispositions(disp_lookback_start, eff_date) + (
-            tpex.fetch_dispositions(disp_lookback_start, eff_date)
+        twse_dispositions = twse.fetch_dispositions(disp_lookback_start, eff_date)
+        tpex_dispositions = tpex.fetch_dispositions(disp_lookback_start, eff_date)
+        dispositions_saved = bulk_upsert_disposition_history(
+            session, twse_dispositions + tpex_dispositions
         )
-        dispositions_saved = bulk_upsert_disposition_history(session, dispositions)
 
         refresh_disposition_active_flags(session, eff_date)
         populate_disposition_base_prices(session)
         new_alerts = evaluate_all_alerts(session)
 
+        sync_ts = datetime.now(TAIPEI_TZ).isoformat()
+        twse_latest_date = _max_announce_date(twse_attentions + twse_dispositions)
+        tpex_latest_date = _max_announce_date(tpex_attentions + tpex_dispositions)
+        update_announcement_sync_status(
+            twse_latest_date=twse_latest_date,
+            tpex_latest_date=tpex_latest_date,
+            twse_last_sync_at=sync_ts,
+            tpex_last_sync_at=sync_ts,
+            twse_att_count=len(twse_attentions),
+            tpex_att_count=len(tpex_attentions),
+            twse_disp_count=len(twse_dispositions),
+            tpex_disp_count=len(tpex_dispositions),
+        )
+
         result = {
             "sync_date": eff_date.isoformat(),
+            "twse_latest_date": twse_latest_date,
+            "tpex_latest_date": tpex_latest_date,
+            "twse_last_sync_at": sync_ts,
+            "tpex_last_sync_at": sync_ts,
             "attentions_saved": attentions_saved,
             "dispositions_saved": dispositions_saved,
             "new_alerts": len(new_alerts),
@@ -238,18 +278,46 @@ def start_scheduler() -> BackgroundScheduler:
             name=f"TWSE/TPEx Daily Post-Market Sync ({hh:02d}:{mm:02d} Asia/Taipei)",
             replace_existing=True,
         )
-    scheduler.add_job(
-        run_announcement_sync,
-        trigger=CronTrigger(
-            day_of_week="mon-fri",
-            hour="17-21",
-            minute="*/5",
-            timezone="Asia/Taipei",
-        ),
-        id="post_market_announcement_poll",
-        name="TWSE/TPEx 17:00-21:00 Announcement Poll (Every 5 min)",
-        replace_existing=True,
-    )
+    # 17:20 ~ 20:30: High-frequency 2-minute announcement poll
+    for job_id, hour_expr, min_expr in [
+        ("post_market_announcement_poll_17", 17, "20-59/2"),
+        ("post_market_announcement_poll_18_19", "18-19", "*/2"),
+        ("post_market_announcement_poll_20", 20, "0-30/2"),
+    ]:
+        scheduler.add_job(
+            run_announcement_sync,
+            trigger=CronTrigger(
+                day_of_week="mon-fri",
+                hour=hour_expr,
+                minute=min_expr,
+                timezone="Asia/Taipei",
+            ),
+            id=job_id,
+            name=f"TWSE/TPEx High-Freq Announcement Poll ({hour_expr}:{min_expr} Asia/Taipei)",
+            replace_existing=True,
+        )
+
+    # 08:30 ~ 17:19 & 20:31 ~ 23:00: 20-minute announcement poll
+    for job_id, hour_expr, min_expr in [
+        ("announcement_poll_08", 8, "30,50"),
+        ("announcement_poll_09_16", "9-16", "*/20"),
+        ("announcement_poll_17_early", 17, "0"),
+        ("announcement_poll_20_late", 20, "40"),
+        ("announcement_poll_21_22", "21-22", "*/20"),
+        ("announcement_poll_23", 23, "0"),
+    ]:
+        scheduler.add_job(
+            run_announcement_sync,
+            trigger=CronTrigger(
+                day_of_week="mon-fri",
+                hour=hour_expr,
+                minute=min_expr,
+                timezone="Asia/Taipei",
+            ),
+            id=job_id,
+            name=f"TWSE/TPEx 20-Min Announcement Poll ({hour_expr}:{min_expr} Asia/Taipei)",
+            replace_existing=True,
+        )
 
     from backend.crawler.issued_shares import refresh_issued_shares
     from backend.crawler.trading_flags import refresh_trading_flags

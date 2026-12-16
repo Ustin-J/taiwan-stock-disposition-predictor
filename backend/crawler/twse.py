@@ -45,10 +45,24 @@ CLAUSE_CHINESE_MAP = {
 }
 
 
-def is_common_stock_id(stock_id: str) -> bool:
-    """Return True only for 4-digit TWSE/TPEx common stocks (excluding 00xx ETFs and 91xx TDRs)."""
+def is_tdr(stock_id: str) -> bool:
+    """Return True only for 6-digit TWSE/TPEx TDRs (91xxxx)."""
     sid = (stock_id or "").strip()
-    return len(sid) == 4 and sid.isdigit() and not sid.startswith(("00", "91"))
+    return bool(re.fullmatch(r"91\d{4}", sid))
+
+
+def is_tradable_stock_or_tdr(stock_id: str) -> bool:
+    """Return True for 4-digit common stocks ([1-9]xxx) or 6-digit TDRs (91xxxx).
+
+    Strictly excludes ETFs (00xxxx), ETNs (02xxxx), 6-digit warrants (03~08/70~73xxxx),
+    5-digit convertible bonds (e.g. 23171), and preferred shares (e.g. 2881A).
+    """
+    sid = (stock_id or "").strip()
+    return bool(re.fullmatch(r"[1-9]\d{3}", sid)) or is_tdr(sid)
+
+
+# Backwards-compatible alias
+is_common_stock_id = is_tradable_stock_or_tdr
 
 
 def parse_number(value: Any) -> Optional[float]:
@@ -223,10 +237,20 @@ class TWSECrawler:
         self, path: str, params: dict[str, Any], retries: int = 2
     ) -> Optional[dict[str, Any]]:
         url = f"{self.BASE_URL}{path}"
+        is_announcement = path in {
+            "/rwd/zh/announcement/notice",
+            "/rwd/zh/announcement/punish",
+        }
+        headers = {"Cache-Control": "no-cache", "Pragma": "no-cache"} if is_announcement else None
         for attempt in range(retries):
             self._throttle()
+            req_params = dict(params)
+            if is_announcement:
+                req_params["_t"] = str(int(time.time() * 1000))
             try:
-                resp = self.session.get(url, params=params, timeout=self.timeout)
+                resp = self.session.get(
+                    url, params=req_params, headers=headers, timeout=self.timeout
+                )
                 resp.raise_for_status()
                 data = resp.json()
                 if not isinstance(data, dict):
@@ -265,7 +289,7 @@ class TWSECrawler:
             row_map = dict(zip(fields, row)) if len(fields) == len(row) else {}
             stock_id = str(row_map.get("證券代號", row[1])).strip()
             stock_name = str(row_map.get("證券名稱", row[2])).strip()
-            if not is_common_stock_id(stock_id):
+            if not is_tradable_stock_or_tdr(stock_id):
                 continue
 
             cum_text = str(row_map.get("累計次數", row[3])).strip()
@@ -311,7 +335,7 @@ class TWSECrawler:
             if len(row) < 4:
                 continue
             stock_id = str(row[1]).strip()
-            if not is_common_stock_id(stock_id):
+            if not is_tradable_stock_or_tdr(stock_id):
                 continue
             stock_name = str(row[2]).strip()
             warning_text = str(row[3]).strip()
@@ -370,7 +394,7 @@ class TWSECrawler:
             ann_date = parse_roc_or_iso_date(row_map.get("公告日期", row[1])) or end_date
             stock_id = str(row_map.get("證券代號", row[2])).strip()
             stock_name = str(row_map.get("證券名稱", row[3])).strip()
-            if not is_common_stock_id(stock_id):
+            if not is_tradable_stock_or_tdr(stock_id):
                 continue
 
             cum_text = str(row_map.get("累計", row[4])).strip()
@@ -438,7 +462,7 @@ class TWSECrawler:
             if len(row) < 9:
                 continue
             stock_id = str(row[0]).strip()
-            if not is_common_stock_id(stock_id):
+            if not is_tradable_stock_or_tdr(stock_id):
                 continue
             stock_name = str(row[1]).strip()
             shares = parse_int(row[2], default=0) or 0
@@ -499,7 +523,7 @@ class TWSECrawler:
         results: list[dict[str, Any]] = []
         for item in items:
             stock_id = str(item.get("Code", "")).strip()
-            if not is_common_stock_id(stock_id):
+            if not is_tradable_stock_or_tdr(stock_id):
                 continue
             close_p = parse_number(item.get("ClosingPrice"))
             open_p = parse_number(item.get("OpeningPrice"))
@@ -567,7 +591,7 @@ class TWSECrawler:
             if len(row) < 11:
                 continue
             stock_id = str(row[0]).strip()
-            if not is_common_stock_id(stock_id):
+            if not is_tradable_stock_or_tdr(stock_id):
                 continue
             stock_name = str(row[1]).strip()
             shares = parse_int(row[2], default=0) or 0

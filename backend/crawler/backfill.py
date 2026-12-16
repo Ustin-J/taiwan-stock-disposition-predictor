@@ -279,7 +279,7 @@ def backfill_historical_dispositions_and_quotes(
     from sqlalchemy import func
 
     from backend.crawler.fast_kline import _build_quote_rows_from_ohlcv, _extract_yf_ticker_records
-    from backend.crawler.twse import is_common_stock_id
+    from backend.crawler.twse import is_tradable_stock_or_tdr
     from backend.db.database import SessionLocal
 
     t0 = pytime.monotonic()
@@ -311,7 +311,7 @@ def backfill_historical_dispositions_and_quotes(
                 select(DispositionHistory).where(DispositionHistory.start_date >= since_date)
             ).all()
         )
-        all_sids = sorted({d.stock_id for d in disp_rows if is_common_stock_id(d.stock_id)})
+        all_sids = sorted({d.stock_id for d in disp_rows if is_tradable_stock_or_tdr(d.stock_id)})
         min_date_map: dict[str, date] = {}
         if all_sids:
             for sid, min_dt in db.execute(
@@ -324,7 +324,7 @@ def backfill_historical_dispositions_and_quotes(
 
         need_cutoff = quote_start_date + timedelta(days=14)
         for d in disp_rows:
-            if not is_common_stock_id(d.stock_id):
+            if not is_tradable_stock_or_tdr(d.stock_id):
                 continue
             min_dt = min_date_map.get(d.stock_id)
             if min_dt is None or min_dt > need_cutoff:
