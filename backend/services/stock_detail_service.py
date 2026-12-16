@@ -299,7 +299,20 @@ def get_stock_intraday_payload(db: Session, stock_id: str) -> dict[str, Any]:
             amplitude_pct = round((high_low_diff / float(prev_close)) * 100.0, 2)
 
     points = quote.get("points") or []
-    inner_pct, outer_pct = _estimate_inner_outer_pct(points, prev_close)
+    # Only Yuanta real-tick provider has true inner/outer tick ratios; public provider shows bid/ask 5-level ratio instead
+    if (quote.get("provider") or provider.provider_name) == "yuanta":
+        inner_pct, outer_pct = _estimate_inner_outer_pct(points, prev_close)
+    else:
+        inner_pct, outer_pct = None, None
+
+    if prev_close is not None and prev_close > 0 and (quote.get("limit_up") is None or quote.get("limit_down") is None):
+        from backend.services.stock_providers.public_free import calc_tw_limit_prices
+
+        calc_up, calc_dn = calc_tw_limit_prices(float(prev_close))
+        if quote.get("limit_up") is None:
+            quote["limit_up"] = calc_up
+        if quote.get("limit_down") is None:
+            quote["limit_down"] = calc_dn
 
     bids = quote.get("bids") or []
     asks = quote.get("asks") or []
@@ -887,7 +900,7 @@ def get_stock_kline_payload(
             "clause": r.clause,
             "clause_code": _extract_clause_code(r),
             "reason": _clean_reason_text(r.reason),
-            "is_red": bool(r.clause_code == 1 or "第一款" in (r.reason or "")),
+            "is_red": True,
         }
         for r in att_rows
     ]

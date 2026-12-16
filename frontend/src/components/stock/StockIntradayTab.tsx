@@ -49,7 +49,7 @@ export function StockIntradayTab({
   const [data, setData] = useState<StockIntradayResponse | null>(initialData);
   const [loading, setLoading] = useState<boolean>(!initialData);
   const [error, setError] = useState<string | null>(null);
-  const [limitLock, setLimitLock] = useState<boolean>(false);
+  const [limitLock, setLimitLock] = useState<boolean>(true);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
 
   const svgRef = useRef<SVGSVGElement | null>(null);
@@ -87,7 +87,7 @@ export function StockIntradayTab({
 
   useEffect(() => {
     setHoverIdx(null);
-    setLimitLock(false);
+    setLimitLock(true);
     fetchIntraday(Boolean(initialData && initialData.stock_id === stockId));
   }, [stockId, fetchIntraday]);
 
@@ -158,9 +158,13 @@ export function StockIntradayTab({
       const pad = spread > 0 ? spread * 0.12 : Math.max(rawMax * 0.02, 0.5);
       lo = Math.max(0, rawMin - pad);
       hi = rawMax + pad;
+      if (hasValidLimits) {
+        lo = Math.max(data!.limit_down as number, lo);
+        hi = Math.min(data!.limit_up as number, hi);
+      }
       if (hi <= lo) {
-        lo = Math.max(0, prevClose * 0.98);
-        hi = prevClose * 1.02 || 100;
+        lo = hasValidLimits ? (data!.limit_down as number) : Math.max(0, prevClose * 0.98);
+        hi = hasValidLimits ? (data!.limit_up as number) : (prevClose * 1.02 || 100);
       }
     } else {
       lo = 0;
@@ -304,8 +308,8 @@ export function StockIntradayTab({
     const bidPct = total > 0 ? (bidSum / total) * 100 : 50;
     const askPct = total > 0 ? (askSum / total) * 100 : 50;
     return {
-      leftLabel: `買盤 ${bidPct.toFixed(1)}%`,
-      rightLabel: `賣盤 ${askPct.toFixed(1)}%`,
+      leftLabel: `委買總量 ${bidSum.toLocaleString("en-US")} 張 (${bidPct.toFixed(1)}%)`,
+      rightLabel: `委賣總量 ${askSum.toLocaleString("en-US")} 張 (${askPct.toFixed(1)}%)`,
       leftPct: bidPct,
       rightPct: askPct,
     };

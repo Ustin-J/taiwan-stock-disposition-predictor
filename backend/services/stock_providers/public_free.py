@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime, time, timedelta, timezone
+from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
 import logging
 import threading
 import time as pytime
@@ -38,6 +39,36 @@ def is_tw_market_open(now: Optional[datetime] = None) -> bool:
     if current.weekday() >= 5:
         return False
     return time(9, 0) <= current.time() <= time(13, 30)
+
+
+def _tw_tick_size(price: float) -> Decimal:
+    if price < 10:
+        return Decimal("0.01")
+    if price < 50:
+        return Decimal("0.05")
+    if price < 100:
+        return Decimal("0.1")
+    if price < 500:
+        return Decimal("0.5")
+    if price < 1000:
+        return Decimal("1")
+    return Decimal("5")
+
+
+def calc_tw_limit_prices(prev_close: float) -> tuple[float, float]:
+    """Compute official TWSE/TPEx +/-10% limit_up (floor to tick) & limit_down (ceil to tick)."""
+    p = Decimal(str(prev_close))
+    raw_up = p * Decimal("1.10")
+    raw_down = p * Decimal("0.90")
+
+    tick_up = _tw_tick_size(float(raw_up))
+    up_steps = (raw_up / tick_up).to_integral_value(rounding=ROUND_FLOOR)
+    limit_up = float(up_steps * tick_up)
+
+    tick_dn = _tw_tick_size(float(raw_down))
+    dn_steps = (raw_down / tick_dn).to_integral_value(rounding=ROUND_CEILING)
+    limit_down = float(dn_steps * tick_dn)
+    return round(limit_up, 2), round(limit_down, 2)
 
 
 def _now_iso() -> str:
@@ -97,6 +128,7 @@ class PublicFreeStockProvider(BaseStockQuoteProvider):
         self._session.headers.update(DEFAULT_HEADERS)
         self._mis_cache: dict[str, tuple[float, dict[str, Any]]] = {}
         self._yahoo_1m_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+        self._last_valid_snapshot: dict[str, dict[str, Any]] = {}
 
     @property
     def provider_name(self) -> str:
@@ -328,6 +360,38 @@ class PublicFreeStockProvider(BaseStockQuoteProvider):
                         }
                     )
 
+                # Forward-fill missing minutes (e.g., limit-locked tails or disposition matching gaps)
+                if points and latest_dt is not None:
+                    now_tw = datetime.now(TAIPEI_TZ)
+                    if latest_dt < now_tw.date() or now_tw.time() >= time(13, 30):
+                        end_hm = "13:30"
+                    else:
+                        end_hm = now_tw.strftime("%H:%M")
+
+                    by_hm: dict[str, dict[str, Any]] = {pt["time"]: pt for pt in points}
+                    filled_points: list[dict[str, Any]] = []
+                    cur_dt = datetime(latest_dt.year, latest_dt.month, latest_dt.day, 9, 0, tzinfo=TAIPEI_TZ)
+                    end_h, end_m = map(int, end_hm.split(":"))
+                    end_dt = datetime(latest_dt.year, latest_dt.month, latest_dt.day, end_h, end_m, tzinfo=TAIPEI_TZ)
+                    last_pt: Optional[dict[str, Any]] = None
+                    while cur_dt <= end_dt:
+                        hm = cur_dt.strftime("%H:%M")
+                        if hm in by_hm:
+                            last_pt = by_hm[hm]
+                            filled_points.append(last_pt)
+                        elif last_pt is not None:
+                            filled_points.append(
+                                {
+                                    "time": hm,
+                                    "price": last_pt["price"],
+                                    "avg_price": last_pt["avg_price"],
+                                    "volume_lots": 0,
+                                }
+                            )
+                        cur_dt += timedelta(minutes=1)
+                    if filled_points:
+                        points = filled_points
+
                 prev_close = meta.get("chartPreviousClose") or meta.get("previousClose")
                 resolved_mkt = "TPEX" if sym.endswith(".TWO") else "TWSE"
                 best = {
@@ -353,10 +417,33 @@ class PublicFreeStockProvider(BaseStockQuoteProvider):
     def get_stock_intraday(
         self, stock_id: str, market_hint: Optional[str] = None
     ) -> dict[str, Any]:
-        mis_raw = self._fetch_mis_raw(stock_id, market_hint=market_hint)
-        snap = self._parse_mis_snapshot(mis_raw, stock_id, market_hint)
+        sid = stock_id.strip()
+        mis_raw = self._fetch_mis_raw(sid, market_hint=market_hint)
+        snap = self._parse_mis_snapshot(mis_raw, sid, market_hint)
+
+        # Preserve last valid MIS snapshot (orderbook, trade_volume_lots, limit prices) if MIS cleared at night
+        has_valid_mis = bool(snap["bids"] or snap["asks"] or (snap["volume_lots"] and snap["volume_lots"] > 0))
+        if has_valid_mis:
+            with self._lock:
+                self._last_valid_snapshot[sid] = {
+                    **snap,
+                    "bids": list(snap["bids"]),
+                    "asks": list(snap["asks"]),
+                }
+        else:
+            with self._lock:
+                saved = self._last_valid_snapshot.get(sid)
+            if saved:
+                for k in ("price", "open", "high", "low", "prev_close", "volume_lots", "trade_volume_lots", "limit_up", "limit_down", "data_date", "trade_time"):
+                    if snap.get(k) is None and saved.get(k) is not None:
+                        snap[k] = saved[k]
+                if not snap["bids"] and saved.get("bids"):
+                    snap["bids"] = list(saved["bids"])
+                if not snap["asks"] and saved.get("asks"):
+                    snap["asks"] = list(saved["asks"])
+
         resolved_hint = snap.get("market") or market_hint
-        y1m = self._fetch_yahoo_1m(stock_id, market_hint=resolved_hint)
+        y1m = self._fetch_yahoo_1m(sid, market_hint=resolved_hint)
 
         price = snap["price"] if snap["price"] is not None else y1m.get("close")
         prev_close = snap["prev_close"] if snap["prev_close"] is not None else y1m.get("prev_close")
@@ -366,8 +453,17 @@ class PublicFreeStockProvider(BaseStockQuoteProvider):
         vol_lots = snap["volume_lots"] if snap["volume_lots"] is not None else y1m.get("volume_lots")
         data_date = snap["data_date"] or y1m.get("data_date") or datetime.now(TAIPEI_TZ).date().isoformat()
 
+        limit_up = snap["limit_up"]
+        limit_down = snap["limit_down"]
+        if (limit_up is None or limit_down is None) and prev_close is not None and prev_close > 0:
+            calc_up, calc_dn = calc_tw_limit_prices(float(prev_close))
+            if limit_up is None:
+                limit_up = calc_up
+            if limit_down is None:
+                limit_down = calc_dn
+
         return {
-            "stock_id": stock_id.strip(),
+            "stock_id": sid,
             "name": snap["name"],
             "market": snap["market"] or y1m.get("market") or "TWSE",
             "data_date": data_date,
@@ -381,8 +477,8 @@ class PublicFreeStockProvider(BaseStockQuoteProvider):
             "prev_close": prev_close,
             "volume_lots": vol_lots,
             "trade_volume_lots": snap["trade_volume_lots"],
-            "limit_up": snap["limit_up"],
-            "limit_down": snap["limit_down"],
+            "limit_up": limit_up,
+            "limit_down": limit_down,
             "trade_time": snap["trade_time"],
             "points": y1m.get("points") or [],
             "bids": snap["bids"],

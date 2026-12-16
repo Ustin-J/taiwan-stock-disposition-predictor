@@ -611,10 +611,11 @@ function ensureStockCustomIndicatorsRegistered(
         }
       }
 
-      // Attention markers (dots at bottom of candle_pane)
+      // Attention markers (uniform solid red dots at bottom of candle_pane)
       if (cfg.showAttention && cfg.attentionMap.size > 0) {
         const dotY = Math.max(8, height - 10);
-        const radius = Math.max(3, Math.min(5, safeBarSpace * 0.42));
+        const radius = 4.5;
+        let drawnDots = 0;
         for (let i = from; i <= to; i += 1) {
           const dStr = dataList[i] ? toTaipeiDateStr(dataList[i] as KLineData & { date?: string }) : undefined;
           if (!dStr) continue;
@@ -622,13 +623,17 @@ function ensureStockCustomIndicatorsRegistered(
           if (!marker) continue;
           const x = xAxis.convertToPixel(i);
           if (!Number.isFinite(x)) continue;
-          ctx.fillStyle = marker.is_red ? "#ef4444" : "#facc15";
+          ctx.fillStyle = "#ef4444";
           ctx.strokeStyle = "#0B0E14";
           ctx.lineWidth = 1;
           ctx.beginPath();
           ctx.arc(x, dotY, radius, 0, Math.PI * 2);
           ctx.fill();
           ctx.stroke();
+          drawnDots += 1;
+        }
+        if (typeof window !== "undefined") {
+          (window as unknown as Record<string, number>).__lastDrawnAttentionDots = drawnDots;
         }
       }
 
@@ -2020,7 +2025,6 @@ export function StockKlineTab({
               />
               <span className="inline-flex items-center gap-1 font-medium text-slate-200">
                 <span className="w-2 h-2 rounded-full bg-red-500 inline-block" />
-                <span className="w-2 h-2 rounded-full bg-yellow-400 inline-block" />
                 <span className={showAttention ? "text-slate-200" : "text-slate-500"}>
                   注意燈號
                 </span>
