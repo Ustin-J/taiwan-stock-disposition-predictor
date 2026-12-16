@@ -120,15 +120,42 @@ def _calculate_trigger_price_and_volume(
     volume_required: bool,
     today_tw: Optional[date] = None,
     market_open: Optional[bool] = None,
+    data_date: Optional[date] = None,
+    rt_quote_date: Optional[date] = None,
 ) -> dict[str, Any]:
     """Reverse-calculate official 6-day cumulative trigger price & fixed volume thresholds."""
     eff_today = today_tw or datetime.now(TZ_TAIPEI).date()
+    eff_data_date = data_date or eff_today
     is_open = is_taiwan_market_open() if market_open is None else market_open
 
-    # 交易時段視窗對齊：盤中排除今日未定盤日線；盤後／假日保留所有完整收盤日線
-    complete_quotes = (
-        [q for q in quotes if q.trade_date < eff_today] if is_open else list(quotes)
-    )
+    # Deduplicate quotes by trade_date (ascending)
+    dedup_by_date: dict[date, DailyQuote] = {}
+    for q in quotes:
+        if q.close is not None and float(q.close) > 0:
+            dedup_by_date[q.trade_date] = q
+
+    # 交易時段與公告基準視窗對齊：
+    # - 盤中或今日官方注意公告尚未發布前 (data_date < eff_today)：嚴格排除 >= eff_today，僅取昨日以前收盤價預測今日
+    # - 盤後且今日公告已更新 (not is_open and data_date >= eff_today)：保留含今日在內之完整收盤日線預測明日
+    predicting_tomorrow = (not is_open) and (eff_data_date >= eff_today)
+    if predicting_tomorrow:
+        sorted_dates = sorted(d for d in dedup_by_date if d <= eff_data_date)
+    else:
+        sorted_dates = sorted(d for d in dedup_by_date if d < eff_today)
+
+    complete_pairs: list[tuple[date, float, int]] = [
+        (d, float(dedup_by_date[d].close), int(dedup_by_date[d].volume_lots or 0))
+        for d in sorted_dates
+    ]
+
+    # 若盤後已更新今日公告但 DailyQuote 尚未入庫今日收盤，且即時報價已取得今日收盤價，補入該筆（絕不重複）
+    if (
+        predicting_tomorrow
+        and current_price > 0
+        and rt_quote_date == eff_data_date
+        and (not complete_pairs or complete_pairs[-1][0] < eff_data_date)
+    ):
+        complete_pairs.append((eff_data_date, float(current_price), int(current_volume_lots or 0)))
 
     is_tpex = (stock_market or "").strip().upper() in {"TPEX", "OTC", "TWO"}
     pct_a = 30.0 if is_tpex else 32.0
@@ -142,8 +169,8 @@ def _calculate_trigger_price_and_volume(
     )
 
     ma60_vol_5x_lots: Optional[int] = None
-    if complete_quotes:
-        vols = [int(q.volume_lots) for q in complete_quotes[-60:] if q.volume_lots and int(q.volume_lots) > 0]
+    if complete_pairs:
+        vols = [v for _, _, v in complete_pairs[-60:] if v > 0]
         if vols:
             avg_vol = sum(vols) / len(vols)
             val = int(round(avg_vol * 5.0))
@@ -215,19 +242,19 @@ def _calculate_trigger_price_and_volume(
     vol_price_met = False
     vol_price_unreachable = False
 
-    valid_quotes = [q for q in complete_quotes if q.close is not None and float(q.close) > 0]
-    if len(valid_quotes) >= 6:
-        p_prev = float(valid_quotes[-1].close)
-        c_d1 = float(valid_quotes[-5].close)
+    if len(complete_pairs) >= 6:
+        window_6 = complete_pairs[-6:]
+        p_prev = window_6[-1][1]
+        c_d1 = window_6[1][1]
         sum_5d_pct = 0.0
-        for idx in range(-5, 0):
-            c_i = float(valid_quotes[idx].close)
-            c_prev = float(valid_quotes[idx - 1].close)
+        for idx in range(1, 6):
+            c_i = window_6[idx][1]
+            c_prev = window_6[idx - 1][1]
             if c_prev > 0:
                 sum_5d_pct += ((c_i - c_prev) / c_prev) * 100.0
 
-        limit_up = p_prev * 1.10
-        limit_down = p_prev * 0.90
+        limit_up = round(p_prev * 1.10, 2)
+        limit_down = round(p_prev * 0.90, 2)
         is_bearish = sum_5d_pct < 0
 
         # 第三/四款（60日均量5倍 / 週轉率10%）複合門檻：6日累計漲幅需達 25% 以上
@@ -271,7 +298,7 @@ def _calculate_trigger_price_and_volume(
             else:
                 trigger_price_note = ""
     else:
-        p_prev = float(valid_quotes[-1].close) if valid_quotes else current_price
+        p_prev = complete_pairs[-1][1] if complete_pairs else current_price
         trigger_price = round(p_prev * 1.098, 2)
         trigger_price_note = ""
         trigger_rule_tag = "日線不足"
@@ -327,11 +354,14 @@ def evaluate_predictions(
         cal_dates.append(data_date)
 
     win_9d_dates = set(cal_dates[-9:])
+    win_10d_dates = set(cal_dates[-10:])
     if len(cal_dates) >= 29:
         win_29d_dates: Optional[set[date]] = set(cal_dates[-29:])
-        cutoff_30d = min(win_29d_dates)
+        win_30d_dates: Optional[set[date]] = set(cal_dates[-30:]) if len(cal_dates) >= 30 else None
+        cutoff_30d = min(win_30d_dates or win_29d_dates)
     else:
         win_29d_dates = None
+        win_30d_dates = None
         cutoff_30d = data_date - timedelta(days=43)
 
     official_tingpai_map = _get_official_tingpai_map()
@@ -459,13 +489,20 @@ def evaluate_predictions(
             continue
 
         distinct_9d = sum(1 for d in date_map if d in win_9d_dates)
-        if not is_upcoming and not is_official and distinct_9d == 0:
+        distinct_10d = sum(1 for d in date_map if d in win_10d_dates)
+        if not is_upcoming and not is_official and distinct_10d == 0:
             continue
 
         if win_29d_dates is not None:
             distinct_29d = sum(1 for d in date_map if d in win_29d_dates)
+            distinct_30d = (
+                sum(1 for d in date_map if d in win_30d_dates)
+                if win_30d_dates is not None
+                else len(date_map)
+            )
         else:
             distinct_29d = len(date_map)
+            distinct_30d = len(date_map)
 
         # Consecutive trading days walking backwards from latest trading date
         streak = 0
@@ -505,8 +542,7 @@ def evaluate_predictions(
         if is_upcoming or is_official:
             days_to_disposition = 1
         else:
-            # Non-official stocks that didn't appear in official notetrans/warning are at least 2 days out
-            days_to_disposition = max(2, computed_days)
+            days_to_disposition = computed_days
 
         if not show_all and not is_upcoming and days_to_disposition > 3:
             continue
@@ -630,6 +666,9 @@ def evaluate_predictions(
             est_volume_lots=est_volume_lots,
             volume_required=volume_required,
             today_tw=today_tw,
+            market_open=market_open_now,
+            data_date=data_date,
+            rt_quote_date=rt_date if use_rt else None,
         )
         trigger_price = trig["trigger_price"]
         distance_pct = trig["distance_pct"]
@@ -763,8 +802,8 @@ def evaluate_predictions(
                 "turnover_rate": round(turnover_rate, 2),
                 "attention_streak": streak,
                 "attention_clause1_streak": clause1_streak,
-                "attention_10d": distinct_9d,
-                "attention_30d": distinct_29d,
+                "attention_10d": distinct_10d,
+                "attention_30d": distinct_30d,
                 "days_to_disposition": days_to_disposition,
                 "is_upcoming_disposition": is_upcoming,
                 "disposition_start_date": upcoming_disp.start_date.isoformat() if upcoming_disp else None,

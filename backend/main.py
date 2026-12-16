@@ -92,12 +92,29 @@ def _run_phase1_core_sync(is_retry: bool = False) -> int:
     flags_future = meta_executor.submit(refresh_trading_flags)
     shares_future = meta_executor.submit(refresh_issued_shares)
 
-    # Step 1: 45-day official attention notices + dispositions (TWSE & TPEx in parallel)
+    # Step 1: 45-day (or 65-day if DB has no 91xxxx TDR history) official attention notices + dispositions
     set_sync_state(stage="正在同步近45日注意股與處置公告...")
     t0 = pytime.monotonic()
     try:
+        from backend.db.models import AttentionHistory
+
         invalidate_official_tingpai_cache()
-        start_45d = today_tw - timedelta(days=45)
+        with SessionLocal() as check_db:
+            has_recent_tdr = (
+                check_db.scalar(
+                    select(AttentionHistory.id)
+                    .where(
+                        AttentionHistory.stock_id.like("91%"),
+                        AttentionHistory.announce_date >= today_tw - timedelta(days=60),
+                    )
+                    .limit(1)
+                )
+                is not None
+            )
+        lookback_days = 45 if has_recent_tdr else 65
+        if not has_recent_tdr:
+            logger.info("[Phase1:%s] No 91xxxx TDR history in last 60d; expanding lookback to %dd.", tag, lookback_days)
+        start_45d = today_tw - timedelta(days=lookback_days)
 
         def _fetch_twse() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
             twse = TWSECrawler(rate_limit_sec=0.3)

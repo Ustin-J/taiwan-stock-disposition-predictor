@@ -172,13 +172,16 @@ def get_predictions(
 
 
 @router.post("/predictions/refresh")
-def refresh_predictions_announcements(db: Session = Depends(get_db)) -> dict[str, Any]:
+def refresh_predictions_announcements(
+    backfill_days: Optional[int] = Query(None, ge=1, le=120),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
     """Manually refresh TWSE/TPEx disposition & warning announcements (2s debounce)."""
     global _LAST_REFRESH_TS
     now_ts = pytime.monotonic()
     with _REFRESH_LOCK:
         elapsed = now_ts - _LAST_REFRESH_TS
-        if _LAST_REFRESH_TS > 0 and elapsed < _REFRESH_COOLDOWN_SEC:
+        if backfill_days is None and _LAST_REFRESH_TS > 0 and elapsed < _REFRESH_COOLDOWN_SEC:
             return {
                 "status": "throttled",
                 "retry_after_sec": round(_REFRESH_COOLDOWN_SEC - elapsed, 1),
@@ -189,7 +192,8 @@ def refresh_predictions_announcements(db: Session = Depends(get_db)) -> dict[str
     from backend.crawler.scheduler import run_announcement_sync
 
     invalidate_official_tingpai_cache()
-    raw_details = run_announcement_sync(db=db) or {}
+    days = int(backfill_days) if backfill_days is not None else 45
+    raw_details = run_announcement_sync(db=db, att_lookback_days=days, disp_lookback_days=days) or {}
     market_sync = _get_market_sync_status()
     details = dict(raw_details)
     details.setdefault("twse_latest_date", market_sync.get("twse_latest_date"))
