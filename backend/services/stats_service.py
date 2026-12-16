@@ -99,8 +99,9 @@ def compute_signal_backtest(
     start_date: date = date(2026, 8, 10),
     exclude_last_day: bool = False,
     exit_timing: str = "release_day",
+    only_bullish: bool = True,
 ) -> dict[str, Any]:
-    """Backtest PRODIGAL, SUNSET, and MA20_PULLBACK signals for bullish dispositions."""
+    """Backtest PRODIGAL, SUNSET, and MA20_PULLBACK signals for dispositions."""
     if exit_timing not in ("release_day", "last_disp_day"):
         exit_timing = "release_day"
 
@@ -111,7 +112,7 @@ def compute_signal_backtest(
     data_date = latest_q_date or today_tw
     cache_key = (
         f"{start_date.isoformat()}|{data_date.isoformat()}"
-        f"|excl={int(exclude_last_day)}|exit={exit_timing}"
+        f"|excl={int(exclude_last_day)}|exit={exit_timing}|bull={int(only_bullish)}"
     )
 
     now_ts = pytime.monotonic()
@@ -192,8 +193,8 @@ def compute_signal_backtest(
             continue
         pre_6d_return_pct = round(((base_price - ref_close) / ref_close) * 100.0, 2)
 
-        # Keep only stocks that entered disposition due to surging (> 0%)
-        if pre_6d_return_pct <= 0.0:
+        # Keep only stocks that entered disposition due to surging (> 0%) when only_bullish=True
+        if only_bullish and pre_6d_return_pct <= 0.0:
             continue
 
         bullish_count += 1

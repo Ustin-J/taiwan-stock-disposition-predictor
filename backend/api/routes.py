@@ -721,7 +721,7 @@ def get_disposition_performance(
 
 
 def _compute_signal_backtest_sync(
-    start_dt: date, exclude_last_day: bool, exit_timing: str
+    start_dt: date, exclude_last_day: bool, exit_timing: str, only_bullish: bool
 ) -> dict[str, Any]:
     from backend.db.database import SessionLocal
 
@@ -731,6 +731,7 @@ def _compute_signal_backtest_sync(
             start_date=start_dt,
             exclude_last_day=exclude_last_day,
             exit_timing=exit_timing,
+            only_bullish=only_bullish,
         )
 
 
@@ -740,6 +741,7 @@ async def get_signal_backtest(
     start_date: str = Query("2026-08-10"),
     exclude_last_day: bool = Query(False),
     exit_timing: str = Query("release_day"),
+    only_bullish: bool = Query(True),
 ) -> dict[str, Any]:
     if exit_timing not in ("release_day", "last_disp_day"):
         raise HTTPException(
@@ -782,7 +784,7 @@ async def get_signal_backtest(
         }
 
     res = await asyncio.to_thread(
-        _compute_signal_backtest_sync, start_dt, exclude_last_day, exit_timing
+        _compute_signal_backtest_sync, start_dt, exclude_last_day, exit_timing, only_bullish
     )
     res["is_initializing"] = sync["is_initializing"]
     res["sync_message"] = sync["sync_message"]

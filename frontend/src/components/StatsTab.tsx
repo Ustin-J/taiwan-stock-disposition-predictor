@@ -71,6 +71,7 @@ export function StatsTab({ forceMock, onDataSourceChange }: StatsTabProps) {
   const [sigFilter, setSigFilter] = useState<SignalFilter>("ALL");
   const [resFilter, setResFilter] = useState<ResultFilter>("ALL");
   const [excludeLastDay, setExcludeLastDay] = useState<boolean>(false);
+  const [onlyBullish, setOnlyBullish] = useState<boolean>(true);
   const [exitTiming, setExitTiming] = useState<SignalBacktestExitTiming>("release_day");
 
   const fetchStats = useCallback(async (silent = false) => {
@@ -98,7 +99,7 @@ export function StatsTab({ forceMock, onDataSourceChange }: StatsTabProps) {
   const fetchBacktest = useCallback(async (silent = false) => {
     if (!silent) setBtLoading(true);
     try {
-      const res = await getSignalBacktest("2026-08-10", excludeLastDay, exitTiming);
+      const res = await getSignalBacktest("2026-08-10", excludeLastDay, exitTiming, onlyBullish);
       setBacktest(res.data);
       setIsInitializing(Boolean(res.data.is_initializing));
       setSyncMessage(res.data.sync_message || "");
@@ -110,7 +111,7 @@ export function StatsTab({ forceMock, onDataSourceChange }: StatsTabProps) {
     } finally {
       setBtLoading(false);
     }
-  }, [excludeLastDay, exitTiming, onDataSourceChange]);
+  }, [excludeLastDay, exitTiming, onlyBullish, onDataSourceChange]);
 
   useEffect(() => {
     fetchStats();
@@ -120,7 +121,7 @@ export function StatsTab({ forceMock, onDataSourceChange }: StatsTabProps) {
     if (subTab === "signal-backtest") {
       fetchBacktest();
     }
-  }, [subTab, excludeLastDay, exitTiming, fetchBacktest]);
+  }, [subTab, excludeLastDay, exitTiming, onlyBullish, fetchBacktest]);
 
   useEffect(() => {
     if (!isInitializing) return;
@@ -183,11 +184,11 @@ export function StatsTab({ forceMock, onDataSourceChange }: StatsTabProps) {
             <div className="text-slate-300">
               <span className="font-semibold text-amber-400">回測口訣：</span>
               {exitTiming === "last_disp_day"
-                ? "統計範圍：2026-08-10 新制起｜僅計入漲太兇進處置標的｜訊號日收盤買進、抱至處置最後一日收盤結算（報酬 > 0% 為成功）"
-                : "統計範圍：2026-08-10 新制起｜僅計入漲太兇進處置標的｜訊號日收盤買進、抱至出關日收盤結算（報酬 > 0% 為成功）"}
+                ? `統計範圍：2026-08-10 新制起｜${onlyBullish ? "僅計入漲太兇進處置標的" : "含全部漲跌進處置標的"}｜訊號日收盤買進、抱至處置最後一日收盤結算（報酬 > 0% 為成功）`
+                : `統計範圍：2026-08-10 新制起｜${onlyBullish ? "僅計入漲太兇進處置標的" : "含全部漲跌進處置標的"}｜訊號日收盤買進、抱至出關日收盤結算（報酬 > 0% 為成功）`}
             </div>
             <div className="text-slate-400 font-mono shrink-0">
-              漲多處置樣本：
+              {onlyBullish ? "漲多處置樣本：" : "處置樣本："}
               <span className="text-slate-200 font-semibold">
                 {backtest ? backtest.total_bullish_dispositions : "—"}
               </span>{" "}
@@ -321,6 +322,19 @@ export function StatsTab({ forceMock, onDataSourceChange }: StatsTabProps) {
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setOnlyBullish((prev) => !prev)}
+                      title="開啟後，僅計入進處置前 6 個交易日累計漲幅 > 0%（漲太兇進處置）的標的，排除跌到進處置的標的"
+                      className={`px-3 py-1.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
+                        onlyBullish
+                          ? "bg-amber-500/20 text-amber-300 border-amber-400/50"
+                          : "bg-[#0B0E14] text-slate-400 border-[#1F2737] hover:text-slate-200"
+                      }`}
+                    >
+                      {onlyBullish ? "✓ 僅看漲多進處置" : "僅看漲多進處置"}
+                    </button>
+
                     <div
                       className="flex items-center bg-[#0B0E14] p-1 rounded-lg border border-[#1F2737]"
                       role="group"

@@ -149,13 +149,15 @@ export async function getDispositionStats(params: {
 export async function getSignalBacktest(
   startDate = "2026-08-10",
   excludeLastDay = false,
-  exitTiming: SignalBacktestExitTiming = "release_day"
+  exitTiming: SignalBacktestExitTiming = "release_day",
+  onlyBullish = true
 ): Promise<ApiResult<SignalBacktestResponse>> {
   const data = await fetchJsonWithTimeout<SignalBacktestResponse>(
     `/api/stats/signal-backtest${buildQuery({
       start_date: startDate,
       exclude_last_day: excludeLastDay,
       exit_timing: exitTiming,
+      only_bullish: onlyBullish,
     })}`
   );
   return { data, source: "live" };
