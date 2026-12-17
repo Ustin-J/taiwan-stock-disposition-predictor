@@ -225,7 +225,7 @@ def _compute_dispositions_payload(
     latest_quote_date = db.scalar(select(DailyQuote.trade_date).order_by(desc(DailyQuote.trade_date)).limit(1))
     data_date = latest_quote_date or today_tw
 
-    stmt = (
+    active_stmt = (
         select(DispositionHistory)
         .where(
             DispositionHistory.start_date <= today_tw,
@@ -234,12 +234,50 @@ def _compute_dispositions_payload(
         .order_by(DispositionHistory.start_date.asc())
     )
     if market != "ALL":
-        stmt = stmt.where(DispositionHistory.market == market)
+        active_stmt = active_stmt.where(DispositionHistory.market == market)
 
-    disps = list(db.scalars(stmt).all())
+    active_disps = list(db.scalars(active_stmt).all())
+    active_ids = sorted({d.stock_id for d in active_disps})
+
     grouped: dict[str, list[DispositionHistory]] = {}
-    for d in disps:
-        grouped.setdefault(d.stock_id, []).append(d)
+    if active_ids:
+        cutoff_hist = today_tw - timedelta(days=45)
+        all_hist_disps = list(
+            db.scalars(
+                select(DispositionHistory)
+                .where(
+                    DispositionHistory.stock_id.in_(active_ids),
+                    DispositionHistory.start_date >= cutoff_hist,
+                    DispositionHistory.start_date <= today_tw,
+                )
+                .order_by(DispositionHistory.stock_id.asc(), DispositionHistory.start_date.asc())
+            ).all()
+        )
+        hist_by_sid: dict[str, list[DispositionHistory]] = {}
+        for d in all_hist_disps:
+            hist_by_sid.setdefault(d.stock_id, []).append(d)
+
+        def _next_weekday(d_val: date) -> date:
+            nxt = d_val + timedelta(days=1)
+            while nxt.weekday() >= 5:
+                nxt += timedelta(days=1)
+            return nxt
+
+        for sid, recs in hist_by_sid.items():
+            recs.sort(key=lambda x: x.start_date)
+            # Start from the active records (end_date >= today_tw) and walk backwards
+            # to include any overlapping or back-to-back earlier periods in the same chain.
+            active_idx = next((idx for idx, r in enumerate(recs) if r.end_date >= today_tw), None)
+            if active_idx is None:
+                continue
+            chain = recs[active_idx:]
+            for idx in range(active_idx - 1, -1, -1):
+                prev_r = recs[idx]
+                if prev_r.end_date >= chain[0].start_date or _next_weekday(prev_r.end_date) >= chain[0].start_date:
+                    chain.insert(0, prev_r)
+                else:
+                    break
+            grouped[sid] = chain
 
     search_lower = search.strip().lower()
     rt_map: dict[str, dict[str, Any]] = {}
