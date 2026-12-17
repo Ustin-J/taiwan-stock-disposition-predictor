@@ -439,6 +439,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                 stop_scheduler()
             except Exception:
                 pass
+        try:
+            from backend.services.stock_providers import close_stock_providers
+
+            close_stock_providers()
+        except Exception:
+            pass
 
 
 app = FastAPI(

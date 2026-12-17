@@ -24,6 +24,7 @@ import type {
 
 interface DispositionsTabProps {
   forceMock: boolean;
+  quoteSource?: string | null;
   onDataSourceChange: (source: DataSourceMode) => void;
   onLastPolledChange?: (timeStr: string) => void;
   refreshSignal?: number;
@@ -32,6 +33,7 @@ interface DispositionsTabProps {
 
 export function DispositionsTab({
   forceMock,
+  quoteSource,
   onDataSourceChange,
   onLastPolledChange,
   refreshSignal,
@@ -50,6 +52,11 @@ export function DispositionsTab({
   const [syncMessage, setSyncMessage] = useState<string>("");
   const [error, setError] = useState<string | null>(null);
   const isFetchingRef = useRef(false);
+  const isLiveFetchingRef = useRef(false);
+  const itemsRef = useRef<DispositionItem[]>([]);
+  itemsRef.current = items;
+  const [detectedQuoteSource, setDetectedQuoteSource] = useState<string | null>(null);
+  const effectiveQuoteSource = quoteSource || detectedQuoteSource;
 
   const fetchDispositions = useCallback(async (silent = false) => {
     if (silent && isFetchingRef.current) return;
@@ -65,6 +72,9 @@ export function DispositionsTab({
       });
       setItems(res.data.items);
       setDataDate(res.data.data_date);
+      if (res.data.quote_source) {
+        setDetectedQuoteSource(res.data.quote_source);
+      }
       setIsInitializing(Boolean(res.data.is_initializing));
       setSyncMessage(res.data.sync_message || "");
       onDataSourceChange(res.source);
@@ -96,9 +106,79 @@ export function DispositionsTab({
     return () => clearInterval(timer);
   }, [isInitializing, fetchDispositions]);
 
-  // Stable 15s background polling + immediate refresh on tab foregrounding
+  const pollLiveQuotes = useCallback(async () => {
+    if (isLiveFetchingRef.current) return;
+    const ids = itemsRef.current.map((it) => it.stock_id).filter(Boolean);
+    if (ids.length === 0) return;
+    isLiveFetchingRef.current = true;
+    try {
+      const resp = await fetch(
+        `/api/quotes/live?stock_ids=${encodeURIComponent(ids.join(","))}`,
+        { cache: "no-store" }
+      );
+      if (!resp.ok) return;
+      const payload = await resp.json();
+      const qMap = (payload?.quotes || {}) as Record<
+        string,
+        { price: number; change_pct: number; volume_lots: number }
+      >;
+      if (Object.keys(qMap).length > 0) {
+        setItems((prev) =>
+          prev.map((item) => {
+            const q = qMap[item.stock_id];
+            if (!q) return item;
+            const baseP = item.base_close_price;
+            const cumRet =
+              baseP && baseP > 0
+                ? Number((((q.price - baseP) / baseP) * 100).toFixed(2))
+                : item.cumulative_return_pct;
+            return {
+              ...item,
+              current_price: q.price,
+              daily_change_pct: q.change_pct,
+              volume_lots: q.volume_lots,
+              cumulative_return_pct: cumRet,
+            };
+          })
+        );
+      }
+      onLastPolledChange?.(
+        new Date().toLocaleTimeString("zh-TW", { hour12: false })
+      );
+    } catch {
+      // Ignore transient polling errors
+    } finally {
+      isLiveFetchingRef.current = false;
+    }
+  }, [onLastPolledChange]);
+
+  // 2s fast in-memory polling when Yuanta is active; 15s polling on public source
   useEffect(() => {
     if (isInitializing) return;
+    if (effectiveQuoteSource === "yuanta") {
+      const fastTimer = setInterval(() => {
+        if (!document.hidden) {
+          pollLiveQuotes();
+        }
+      }, 2000);
+      const fullTimer = setInterval(() => {
+        if (!document.hidden) {
+          fetchDispositions(true);
+        }
+      }, 60000);
+      const handleVisibility = () => {
+        if (!document.hidden) {
+          pollLiveQuotes();
+        }
+      };
+      document.addEventListener("visibilitychange", handleVisibility);
+      return () => {
+        clearInterval(fastTimer);
+        clearInterval(fullTimer);
+        document.removeEventListener("visibilitychange", handleVisibility);
+      };
+    }
+
     const timer = setInterval(() => {
       if (!document.hidden) {
         fetchDispositions(true);
@@ -114,7 +194,7 @@ export function DispositionsTab({
       clearInterval(timer);
       document.removeEventListener("visibilitychange", handleVisibility);
     };
-  }, [isInitializing, fetchDispositions]);
+  }, [isInitializing, effectiveQuoteSource, pollLiveQuotes, fetchDispositions]);
 
   useEffect(() => {
     if (refreshSignal && refreshSignal > 0) {

@@ -104,6 +104,7 @@ export interface PredictionsResponse {
   is_market_open: boolean;
   is_live_quote?: boolean;
   live_quote_count?: number;
+  quote_source?: string;
   total: number;
   items: PredictionItem[];
   market_sync_status?: MarketSyncStatus;
@@ -148,6 +149,7 @@ export interface DispositionsResponse {
   data_date: string;
   total: number;
   items: DispositionItem[];
+  quote_source?: string;
   is_initializing?: boolean;
   sync_message?: string;
 }
@@ -371,6 +373,7 @@ export interface HealthResponse {
   status: string;
   db: string;
   scheduler: string;
+  quote_source?: string;
   is_initializing?: boolean;
   is_syncing?: boolean;
   sync_message?: string;

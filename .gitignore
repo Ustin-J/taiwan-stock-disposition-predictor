@@ -23,5 +23,7 @@ npm-debug.log*
 .env
 .env.local
 backend/.env
+*.pfx
+*.p12
 .DS_Store
 Thumbs.db

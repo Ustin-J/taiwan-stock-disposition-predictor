@@ -327,17 +327,37 @@ def _fetch_quotes_into_cache(
         return fetched
 
     try:
+        # 0. Yuanta SPARK API push/memory quotes (Windows local with .env credentials; skips on Linux/Render)
+        remaining_ids: list[str] = list(to_fetch)
+        try:
+            from backend.services.stock_providers import get_stock_provider
+
+            prov = get_stock_provider()
+            if prov.provider_name == "yuanta":
+                if hasattr(prov, "ensure_list_subscribed"):
+                    prov.ensure_list_subscribed(remaining_ids, market_map)
+                yk_quotes = (
+                    prov.get_memory_quotes(remaining_ids)
+                    if hasattr(prov, "get_memory_quotes")
+                    else prov.get_batch_quotes(remaining_ids, market_map, timeout=timeout)
+                )
+                for q in yk_quotes:
+                    if q.get("stock_id") and q.get("price"):
+                        fetched[q["stock_id"]] = q
+                remaining_ids = [sid for sid in remaining_ids if sid not in fetched]
+        except Exception as exc:
+            logger.debug("Yuanta memory/batch quotes skipped: %s", exc)
+
         fugle_key = os.getenv("FUGLE_API_KEY", "").strip()
-        remaining_ids: list[str] = []
-        if fugle_key:
-            for sid in to_fetch:
+        if fugle_key and remaining_ids:
+            next_remaining: list[str] = []
+            for sid in remaining_ids:
                 quote = _fetch_fugle_quote(sid, fugle_key)
                 if quote is not None:
                     fetched[sid] = quote
                 else:
-                    remaining_ids.append(sid)
-        else:
-            remaining_ids = to_fetch
+                    next_remaining.append(sid)
+            remaining_ids = next_remaining
 
         if remaining_ids:
             chunk_size = 30

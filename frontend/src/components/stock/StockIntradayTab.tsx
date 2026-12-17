@@ -94,11 +94,23 @@ export function StockIntradayTab({
   // Silent 15s polling during market hours
   useEffect(() => {
     if (!data?.is_market_open) return;
+    const intervalMs = data.provider === "yuanta" ? 1000 : 15000;
     const timer = setInterval(() => {
-      fetchIntraday(true);
-    }, 15000);
-    return () => clearInterval(timer);
-  }, [data?.is_market_open, fetchIntraday]);
+      if (!document.hidden) {
+        fetchIntraday(true);
+      }
+    }, intervalMs);
+    const handleVisibility = () => {
+      if (!document.hidden) {
+        fetchIntraday(true);
+      }
+    };
+    document.addEventListener("visibilitychange", handleVisibility);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", handleVisibility);
+    };
+  }, [data?.is_market_open, data?.provider, fetchIntraday]);
 
   const hasValidLimits =
     isValidNumber(data?.limit_up) &&

@@ -45,6 +45,7 @@ export default function HomePage() {
   const [unreadCount, setUnreadCount] = useState<number>(0);
   const [toasts, setToasts] = useState<AlertItem[]>([]);
   const [dataSource, setDataSource] = useState<DataSourceMode>("live");
+  const [quoteSource, setQuoteSource] = useState<string | null>(null);
   const [apiError, setApiError] = useState<string | null>(null);
   const [forceMock, setForceMock] = useState<boolean>(false);
   const [isMarketOpen, setIsMarketOpen] = useState<boolean>(false);
@@ -140,6 +141,14 @@ export default function HomePage() {
   useEffect(() => {
     if (!authUser) return;
     loadAlerts();
+    fetch("/api/health", { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((h) => {
+        if (h && typeof h.quote_source === "string") {
+          setQuoteSource(h.quote_source);
+        }
+      })
+      .catch(() => {});
     getDoubleBladePairs(true)
       .then((res) => {
         setDoubleBladeStrictCount(res.data.strict_count ?? 0);
@@ -224,6 +233,7 @@ export default function HomePage() {
         onMarkRead={handleMarkRead}
         onMarkAllRead={handleMarkAllRead}
         dataSource={dataSource}
+        quoteSource={quoteSource}
         forceMock={forceMock}
         onToggleForceMock={() => setForceMock((v) => !v)}
         isMarketOpen={isMarketOpen}
@@ -253,6 +263,7 @@ export default function HomePage() {
         {activeTab === "predictions" && (
           <PredictionsTab
             forceMock={forceMock}
+            quoteSource={quoteSource}
             onDataSourceChange={setDataSource}
             onMarketOpenChange={setIsMarketOpen}
             onLiveQuoteChange={setIsLiveQuote}
@@ -265,6 +276,7 @@ export default function HomePage() {
         {activeTab === "dispositions" && (
           <DispositionsTab
             forceMock={forceMock}
+            quoteSource={quoteSource}
             onDataSourceChange={setDataSource}
             onLastPolledChange={setLastPolled}
             refreshSignal={refreshSignal}

@@ -74,6 +74,7 @@ class PredictionsResponse(BaseModel):
     is_market_open: bool
     is_live_quote: bool = True
     live_quote_count: int = 0
+    quote_source: str = "public"
     total: int
     items: list[PredictionItem]
     is_initializing: bool = False
@@ -125,6 +126,7 @@ class DispositionsResponse(BaseModel):
     data_date: str
     total: int
     items: list[DispositionItem]
+    quote_source: str = "public"
     is_initializing: bool = False
     sync_message: str = ""
 
@@ -368,6 +370,7 @@ class HealthResponse(BaseModel):
     status: str
     db: str
     scheduler: str
+    quote_source: str = "public"
     is_initializing: bool = False
     is_syncing: bool = False
     sync_message: str = ""

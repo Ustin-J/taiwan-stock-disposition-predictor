@@ -40,6 +40,7 @@ import type {
 
 interface PredictionsTabProps {
   forceMock: boolean;
+  quoteSource?: string | null;
   onDataSourceChange: (source: DataSourceMode) => void;
   onMarketOpenChange: (isOpen: boolean) => void;
   onLiveQuoteChange?: (isLive: boolean) => void;
@@ -116,6 +117,7 @@ function formatMmDd(dateStr?: string | null): string {
 
 export function PredictionsTab({
   forceMock,
+  quoteSource,
   onDataSourceChange,
   onMarketOpenChange,
   onLiveQuoteChange,
@@ -147,6 +149,9 @@ export function PredictionsTab({
   const [lastPolled, setLastPolled] = useState<string>("");
   const itemsRef = useRef<PredictionItem[]>([]);
   const isFetchingRef = useRef(false);
+  const isLiveFetchingRef = useRef(false);
+  const [detectedQuoteSource, setDetectedQuoteSource] = useState<string | null>(null);
+  const effectiveQuoteSource = quoteSource || detectedQuoteSource;
   const feedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -173,6 +178,9 @@ export function PredictionsTab({
       });
       setItems(res.data.items);
       setDataDate(res.data.data_date);
+      if (res.data.quote_source) {
+        setDetectedQuoteSource(res.data.quote_source);
+      }
       setMarketSyncStatus(res.data.market_sync_status ?? null);
       setIsInitializing(Boolean(res.data.is_initializing));
       setSyncMessage(res.data.sync_message || "");
@@ -355,8 +363,133 @@ export function PredictionsTab({
     }
   }, [onMarketOpenChange, onLiveQuoteChange, onNewAlerts, onLastPolledChange]);
 
+  const pollLiveMemoryQuotes = useCallback(async () => {
+    if (isLiveFetchingRef.current) return;
+    const ids = itemsRef.current.map((it) => it.stock_id).filter(Boolean);
+    if (ids.length === 0) return;
+    isLiveFetchingRef.current = true;
+    try {
+      const resp = await fetch(
+        `/api/quotes/live?stock_ids=${encodeURIComponent(ids.join(","))}`,
+        { cache: "no-store" }
+      );
+      if (!resp.ok) return;
+      const payload = await resp.json();
+      if (typeof payload?.is_market_open === "boolean") {
+        onMarketOpenChange(payload.is_market_open);
+      }
+      const qMap = (payload?.quotes || {}) as Record<
+        string,
+        {
+          price: number;
+          change_pct: number;
+          volume_lots: number;
+          est_volume_lots: number;
+          turnover_rate?: number;
+        }
+      >;
+      if (Object.keys(qMap).length > 0) {
+        setItems((prev) =>
+          prev.map((item) => {
+            const q = qMap[item.stock_id];
+            if (!q) return item;
+            const liveVol = q.volume_lots;
+            const liveEstVol = q.est_volume_lots;
+            const distPct =
+              item.trigger_price > 0
+                ? Number(
+                    (((item.trigger_price - q.price) / q.price) * 100).toFixed(2)
+                  )
+                : item.distance_to_trigger_price_pct;
+            const isDown =
+              Boolean(item.trigger_price_note?.includes("偏低") || item.trigger_price_note?.includes("跌")) ||
+              Boolean(item.trigger_rule_tag?.includes("偏低") || item.trigger_rule_tag?.includes("跌")) ||
+              Boolean(item.reason_tags?.includes("跌太兇"));
+            const isUnreachable =
+              item.trigger_price_note === "跌停亦不達標" ||
+              item.trigger_price_note === "漲停亦不達標";
+            const priceMet =
+              !isUnreachable &&
+              item.trigger_price > 0 &&
+              (isDown
+                ? q.price <= item.trigger_price
+                : q.price >= item.trigger_price);
+            const volPriceMet =
+              item.vol_trigger_price !== null &&
+              item.vol_trigger_price !== undefined
+                ? q.price >= item.vol_trigger_price
+                : Boolean(item.vol_price_met);
+            const trigVol = item.trigger_volume_lots;
+            const volMet = Boolean(
+              item.volume_required &&
+                trigVol !== null &&
+                trigVol !== undefined &&
+                trigVol > 0 &&
+                Math.max(liveVol, liveEstVol) >= trigVol
+            );
+            const reached = priceMet || (volPriceMet && volMet);
+            return {
+              ...item,
+              current_price: q.price,
+              change_pct: q.change_pct,
+              volume_lots: liveVol,
+              current_volume: liveVol,
+              est_volume_lots: liveEstVol,
+              estimated_volume: liveEstVol,
+              volume_met: volMet,
+              vol_price_met: volPriceMet,
+              turnover_rate:
+                q.turnover_rate !== undefined && q.turnover_rate > 0
+                  ? q.turnover_rate
+                  : item.turnover_rate,
+              is_tingpai_reached: reached,
+              distance_to_trigger_price_pct: distPct,
+              status_light:
+                item.is_upcoming_disposition || reached
+                  ? "RED"
+                  : !isUnreachable && Math.abs(distPct) <= 3.0
+                    ? "YELLOW"
+                    : "GREEN",
+            };
+          })
+        );
+      }
+      onLastPolledChange?.(
+        new Date().toLocaleTimeString("zh-TW", { hour12: false })
+      );
+    } catch {
+      // Ignore transient polling errors
+    } finally {
+      isLiveFetchingRef.current = false;
+    }
+  }, [onMarketOpenChange, onLastPolledChange]);
+
   useEffect(() => {
     if (!polling || isInitializing) return;
+    if (effectiveQuoteSource === "yuanta") {
+      const fastTimer = setInterval(() => {
+        if (!document.hidden) {
+          pollLiveMemoryQuotes();
+        }
+      }, 2000);
+      const fullTimer = setInterval(() => {
+        if (!document.hidden) {
+          pollRealtime();
+        }
+      }, 30000);
+      const handleVisibility = () => {
+        if (!document.hidden) {
+          pollLiveMemoryQuotes();
+        }
+      };
+      document.addEventListener("visibilitychange", handleVisibility);
+      return () => {
+        clearInterval(fastTimer);
+        clearInterval(fullTimer);
+        document.removeEventListener("visibilitychange", handleVisibility);
+      };
+    }
+
     const timer = setInterval(() => {
       if (!document.hidden) {
         pollRealtime();
@@ -372,7 +505,7 @@ export function PredictionsTab({
       clearInterval(timer);
       document.removeEventListener("visibilitychange", handleVisibility);
     };
-  }, [polling, isInitializing, pollRealtime]);
+  }, [polling, isInitializing, effectiveQuoteSource, pollLiveMemoryQuotes, pollRealtime]);
 
   useEffect(() => {
     if (refreshSignal && refreshSignal > 0) {

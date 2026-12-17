@@ -33,6 +33,7 @@ interface TopNavProps {
   onMarkRead: (id: number) => void;
   onMarkAllRead: () => void;
   dataSource: DataSourceMode;
+  quoteSource?: string | null;
   forceMock: boolean;
   onToggleForceMock: () => void;
   isMarketOpen: boolean;
@@ -160,6 +161,7 @@ export function TopNav({
   onMarkRead,
   onMarkAllRead,
   dataSource,
+  quoteSource,
   forceMock,
   onToggleForceMock,
   isMarketOpen,
@@ -276,7 +278,7 @@ export function TopNav({
               ) : (
                 lastPolled && (
                   <span className="hidden xl:inline font-mono text-[10px] text-slate-300 border-l border-slate-700 pl-1.5 ml-0.5">
-                    每 15 秒更新 · {lastPolled}
+                    {quoteSource === "yuanta" ? "每 2 秒更新" : "每 15 秒更新"} · {lastPolled}
                   </span>
                 )
               )}
@@ -305,6 +307,25 @@ export function TopNav({
               <Database className="w-3 h-3" />
               <span className="hidden md:inline">{dataSource === "live" ? "API 即時連線" : "API 連線異常"}</span>
             </div>
+
+            {/* Quote Source Pill (元大即時 vs 公開來源) */}
+            {quoteSource && (
+              <div
+                title={quoteSource === "yuanta" ? "行情來源：元大 SPARK API 即時報價" : "行情來源：公開免費報價（TWSE/TPEx MIS + Yahoo）"}
+                className={`hidden md:flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium border ${
+                  quoteSource === "yuanta"
+                    ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/40"
+                    : "bg-slate-800/70 text-slate-400 border-slate-700"
+                }`}
+              >
+                <span
+                  className={`w-1.5 h-1.5 rounded-full ${
+                    quoteSource === "yuanta" ? "bg-emerald-400" : "bg-slate-500"
+                  }`}
+                />
+                <span>{quoteSource === "yuanta" ? "元大即時" : "公開來源"}</span>
+              </div>
+            )}
 
             {/* Sound Toggle & Test Chime */}
             <button

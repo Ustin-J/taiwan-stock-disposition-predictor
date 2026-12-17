@@ -39,6 +39,9 @@ FINMIND_DATA_URL = "https://api.finmindtrade.com/api/v4/data"
 _CHIPS_SYNC_LOCK = threading.Lock()
 _CHIPS_SYNC_CACHE: dict[str, float] = {}
 _CHIPS_SYNC_COOLDOWN_SEC = 1800.0  # 30 minutes per stock
+_INTRADAY_META_LOCK = threading.Lock()
+_INTRADAY_META_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+_INTRADAY_META_TTL_SEC = 60.0
 
 CLAUSE_TITLES: list[tuple[int, str]] = [
     (1, "第一款：6日累積漲跌"),
@@ -251,9 +254,48 @@ def _compute_disposition_status(
 
 
 def get_stock_intraday_payload(db: Session, stock_id: str) -> dict[str, Any]:
-    """Build full intraday quote, 5-level orderbook, flags, and disposition status."""
+    """Build full intraday quote, 5-level orderbook, flags, and disposition status (with 60s DB meta cache)."""
     sid = stock_id.strip()
-    meta = _resolve_stock_meta(db, sid)
+    now_m = pytime.monotonic()
+    with _INTRADAY_META_LOCK:
+        cached_meta = _INTRADAY_META_CACHE.get(sid)
+
+    if cached_meta and (now_m - cached_meta[0]) < _INTRADAY_META_TTL_SEC:
+        m_info = cached_meta[1]
+        meta = m_info["meta"]
+        prev_close_db = m_info["prev_close_db"]
+        prev_volume = m_info["prev_volume"]
+        disp_status = m_info["disp_status"]
+    else:
+        meta = _resolve_stock_meta(db, sid)
+        today_tw_q = datetime.now(TAIPEI_TZ).date()
+        prev_q = db.scalar(
+            select(DailyQuote)
+            .where(DailyQuote.stock_id == sid, DailyQuote.trade_date < today_tw_q)
+            .order_by(desc(DailyQuote.trade_date))
+            .limit(1)
+        )
+        if prev_q is None:
+            prev_q = db.scalar(
+                select(DailyQuote)
+                .where(DailyQuote.stock_id == sid)
+                .order_by(desc(DailyQuote.trade_date))
+                .limit(1)
+            )
+        prev_close_db = float(prev_q.close) if prev_q is not None and prev_q.close is not None else None
+        prev_volume = int(prev_q.volume_lots) if prev_q is not None and prev_q.volume_lots is not None else None
+        disp_status = _compute_disposition_status(db, sid, today_tw_q)
+        with _INTRADAY_META_LOCK:
+            _INTRADAY_META_CACHE[sid] = (
+                now_m,
+                {
+                    "meta": meta,
+                    "prev_close_db": prev_close_db,
+                    "prev_volume": prev_volume,
+                    "disp_status": disp_status,
+                },
+            )
+
     provider = get_stock_provider()
     quote = provider.get_stock_intraday(sid, market_hint=meta["market"])
 
@@ -266,29 +308,9 @@ def get_stock_intraday_payload(db: Session, stock_id: str) -> dict[str, Any]:
     high_p = quote.get("high")
     low_p = quote.get("low")
 
-    # Fallback prev_close / prev_volume from DailyQuote
     data_date_str = quote.get("data_date") or today_tw.isoformat()
-    try:
-        data_dt = date.fromisoformat(data_date_str)
-    except ValueError:
-        data_dt = today_tw
-
-    prev_q = db.scalar(
-        select(DailyQuote)
-        .where(DailyQuote.stock_id == sid, DailyQuote.trade_date < data_dt)
-        .order_by(desc(DailyQuote.trade_date))
-        .limit(1)
-    )
-    if prev_q is None:
-        prev_q = db.scalar(
-            select(DailyQuote)
-            .where(DailyQuote.stock_id == sid)
-            .order_by(desc(DailyQuote.trade_date))
-            .limit(1)
-        )
-    if prev_close is None and prev_q is not None:
-        prev_close = float(prev_q.close)
-    prev_volume = int(prev_q.volume_lots) if prev_q is not None and prev_q.volume_lots is not None else None
+    if prev_close is None:
+        prev_close = prev_close_db
 
     change: Optional[float] = None
     change_pct: Optional[float] = None
@@ -305,7 +327,10 @@ def get_stock_intraday_payload(db: Session, stock_id: str) -> dict[str, Any]:
 
     points = quote.get("points") or []
     # Only Yuanta real-tick provider has true inner/outer tick ratios; public provider shows bid/ask 5-level ratio instead
-    if (quote.get("provider") or provider.provider_name) == "yuanta":
+    if quote.get("inner_pct") is not None and quote.get("outer_pct") is not None:
+        inner_pct = quote["inner_pct"]
+        outer_pct = quote["outer_pct"]
+    elif (quote.get("provider") or provider.provider_name) == "yuanta":
         inner_pct, outer_pct = _estimate_inner_outer_pct(points, prev_close)
     else:
         inner_pct, outer_pct = None, None
@@ -322,7 +347,6 @@ def get_stock_intraday_payload(db: Session, stock_id: str) -> dict[str, Any]:
     bids = quote.get("bids") or []
     asks = quote.get("asks") or []
     flags = get_trading_flags(sid)
-    disp_status = _compute_disposition_status(db, sid, today_tw)
 
     return {
         "stock_id": sid,

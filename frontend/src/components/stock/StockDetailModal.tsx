@@ -161,6 +161,23 @@ export function StockDetailModal({ stockId, onClose }: StockDetailModalProps) {
                   </span>
                 )}
 
+                {headerData?.provider && (
+                  <span
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[11px] font-medium ${
+                      headerData.provider === "yuanta"
+                        ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
+                        : "bg-slate-800/70 border-slate-700 text-slate-400"
+                    }`}
+                  >
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full ${
+                        headerData.provider === "yuanta" ? "bg-emerald-400" : "bg-slate-500"
+                      }`}
+                    />
+                    {headerData.provider === "yuanta" ? "元大即時" : "公開來源"}
+                  </span>
+                )}
+
                 {showTdr && (
                   <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-violet-500/15 border border-violet-500/40 text-[11px] font-semibold text-violet-300">
                     DR

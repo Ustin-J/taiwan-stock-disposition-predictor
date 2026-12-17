@@ -594,11 +594,16 @@ def _compute_dispositions_payload(
     else:  # cumulative_return_asc
         items.sort(key=lambda x: x["cumulative_return_pct"])
 
+    from backend.services.stock_providers import get_stock_provider
+
     sync = get_sync_state()
+    has_yuanta = any(q.get("source") == "yuanta" for q in rt_map.values())
+    quote_source = "yuanta" if has_yuanta else get_stock_provider().provider_name
     return {
         "data_date": data_date.isoformat(),
         "total": len(items),
         "items": items,
+        "quote_source": quote_source,
         "is_initializing": sync["is_initializing"],
         "sync_message": sync["sync_message"],
     }
@@ -1007,6 +1012,53 @@ def _build_realtime_payload_sync(stock_ids_param: Optional[str]) -> dict[str, An
         return _build_realtime_payload(thread_db, stock_ids_param)
 
 
+# 8.5 GET /api/quotes/live (Zero-DB in-memory fast quotes for 2s Yuanta polling)
+@router.get("/quotes/live")
+def get_live_memory_quotes(stock_ids: str = Query("")) -> dict[str, Any]:
+    from backend.crawler.issued_shares import compute_turnover_rate
+    from backend.crawler.realtime import get_cached_realtime_quote
+    from backend.services.stock_providers import get_stock_provider
+
+    clean_ids = [s.strip() for s in stock_ids.split(",") if s.strip()]
+    prov = get_stock_provider()
+    quotes_map: dict[str, dict[str, Any]] = {}
+
+    if prov.provider_name == "yuanta" and hasattr(prov, "get_memory_quotes"):
+        if hasattr(prov, "ensure_list_subscribed"):
+            prov.ensure_list_subscribed(clean_ids)
+        for q in prov.get_memory_quotes(clean_ids):
+            sid = q["stock_id"]
+            vol = int(q.get("volume_lots") or 0)
+            est_vol = int(q.get("est_volume_lots") or vol)
+            quotes_map[sid] = {
+                "price": round(float(q["price"]), 2),
+                "change_pct": round(float(q.get("change_pct") or 0.0), 2),
+                "volume_lots": vol,
+                "est_volume_lots": est_vol,
+                "turnover_rate": compute_turnover_rate(vol, sid),
+            }
+    else:
+        for sid in clean_ids:
+            q = get_cached_realtime_quote(sid)
+            if q and q.get("price") is not None:
+                vol = int(q.get("volume_lots") or 0)
+                est_vol = int(q.get("est_volume_lots") or vol)
+                quotes_map[sid] = {
+                    "price": round(float(q["price"]), 2),
+                    "change_pct": round(float(q.get("change_pct") or 0.0), 2),
+                    "volume_lots": vol,
+                    "est_volume_lots": est_vol,
+                    "turnover_rate": compute_turnover_rate(vol, sid),
+                }
+
+    return {
+        "quote_source": prov.provider_name,
+        "is_market_open": is_taiwan_market_open(),
+        "last_updated": _taipei_now_iso(),
+        "quotes": quotes_map,
+    }
+
+
 # 9. GET /api/realtime/stream (SSE)
 @router.get("/realtime/stream")
 async def stream_realtime_quotes(
@@ -1064,10 +1116,13 @@ def health_check(request: Request, db: Session = Depends(get_db)) -> dict[str, A
     except Exception:
         active_disps_count = 0
 
+    from backend.services.stock_providers import get_stock_provider
+
     return {
         "status": "ok",
         "db": db_status,
         "scheduler": sched_status,
+        "quote_source": get_stock_provider().provider_name,
         "is_initializing": sync["is_initializing"],
         "is_syncing": sync["is_syncing"],
         "sync_message": sync["sync_message"],

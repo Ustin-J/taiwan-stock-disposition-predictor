@@ -861,12 +861,17 @@ def evaluate_predictions(
             )
         )
 
+    from backend.services.stock_providers import get_stock_provider
+
     is_live_quote = (live_quote_count > 0) if (market_open_now and len(items) > 0) else True
+    has_yuanta = any(q.get("source") == "yuanta" for q in overrides.values())
+    quote_source = "yuanta" if has_yuanta else get_stock_provider().provider_name
     return {
         "data_date": data_date.isoformat(),
         "is_market_open": market_open_now,
         "is_live_quote": is_live_quote,
         "live_quote_count": live_quote_count,
+        "quote_source": quote_source,
         "total": len(items),
         "items": items,
     }
