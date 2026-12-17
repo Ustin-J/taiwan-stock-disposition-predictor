@@ -257,8 +257,11 @@ export interface DispositionStatsResponse {
     interval: string;
     offense_type: string;
     lookback_days: number;
+    since_date?: string | null;
   };
   sample_count: number;
+  date_from?: string | null;
+  date_to?: string | null;
   timeline_stats: TimelineStatItem[];
   recent_cases: RecentCaseItem[];
   is_initializing?: boolean;

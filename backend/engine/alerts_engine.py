@@ -520,14 +520,39 @@ def evaluate_prediction_reached_alerts(
         return []
 
     today_tw = ref_now.date()
+    active_disp_ids = set(
+        db.scalars(
+            select(DispositionHistory.stock_id).where(
+                DispositionHistory.start_date <= today_tw,
+                DispositionHistory.end_date >= today_tw,
+            )
+        ).all()
+    )
+
     created: list[Alert] = []
     for item in preds.get("items", []):
-        if item.get("is_upcoming_disposition"):
+        sid = str(item.get("stock_id") or "").strip()
+        if not sid:
+            continue
+        if item.get("is_upcoming_disposition") or item.get("is_active_disposition") or sid in active_disp_ids:
             continue
         if item.get("days_to_disposition", 99) != 1 or not item.get("is_tingpai_reached"):
             continue
 
-        sid = item["stock_id"]
+        # Require confirmed today intraday trade (prevent 09:00 pre-trade prev_close false trigger)
+        cur_vol = int(item.get("volume_lots") or item.get("current_volume") or 0)
+        if not item.get("is_live_quote", False) or cur_vol <= 0:
+            continue
+        last_trade_ts_raw = item.get("last_trade_ts")
+        if last_trade_ts_raw:
+            try:
+                lt = datetime.fromisoformat(str(last_trade_ts_raw))
+                lt_tw = lt.replace(tzinfo=TZ_TAIPEI) if lt.tzinfo is None else lt.astimezone(TZ_TAIPEI)
+                if lt_tw.date() != today_tw or (lt_tw.hour * 100 + lt_tw.minute) < 900:
+                    continue
+            except Exception:
+                pass
+
         sname = item["stock_name"]
         zh_code = digits_to_chinese(sid)
         scenario = item.get("trigger_scenario") or ""
@@ -535,7 +560,40 @@ def evaluate_prediction_reached_alerts(
         current_price = float(item.get("current_price") or 0.0)
         change_pct = float(item.get("change_pct") or 0.0)
         trigger_price = item.get("trigger_price")
-        trigger_price_str = f"{float(trigger_price):.2f} 元" if trigger_price is not None else "量能達標"
+        is_bearish = bool(item.get("is_bearish_trigger", False))
+
+        price_met_now = False
+        if trigger_price is not None and float(trigger_price) > 0:
+            tp_f = float(trigger_price)
+            price_met_now = (current_price <= tp_f) if is_bearish else (current_price >= tp_f)
+
+        show_price_threshold = scenario in ("price_only", "price_and_volume") or (
+            scenario == "price_or_volume" and price_met_now
+        )
+
+        detail_parts: list[str] = []
+        if show_price_threshold:
+            if trigger_price is not None and float(trigger_price) > 0:
+                detail_parts.append(
+                    f"跌破門檻 ≤ {float(trigger_price):.2f} 元"
+                    if is_bearish
+                    else f"突破門檻 ≥ {float(trigger_price):.2f} 元"
+                )
+            else:
+                detail_parts.append("價位達標")
+
+        target_vol_raw = item.get("trigger_volume_lots")
+        if scenario in ("volume_only", "price_and_volume", "price_or_volume") and target_vol_raw is not None and float(target_vol_raw) > 0:
+            target_vol = int(round(float(target_vol_raw)))
+            est_vol = int(item.get("est_volume_lots") or item.get("estimated_volume") or cur_vol)
+            if cur_vol >= target_vol:
+                detail_parts.append(f"實量 {cur_vol:,} 張 ≥ 門檻 {target_vol:,} 張")
+            elif est_vol >= target_vol:
+                detail_parts.append(f"預估量 {est_vol:,} 張（目前實量 {cur_vol:,} 張）≥ 門檻 {target_vol:,} 張")
+
+        if not detail_parts:
+            detail_parts.append("量能達標")
+        detail_text = "，".join(detail_parts)
 
         speech_text = f"{sname}，{zh_code}，盤中已達處置門檻，現價 {current_price:.2f} 元"
         alert = _create_alert_if_new(
@@ -548,7 +606,7 @@ def evaluate_prediction_reached_alerts(
             title=f"【盤中達標・{scenario_label}】{sname}({sid})",
             message=(
                 f"{sname}({sid}) 盤中已達處置門檻（{scenario_label}），"
-                f"現價 {current_price:.2f} 元（{change_pct:+.2f}%），門檻價 {trigger_price_str}，留意處置風險！"
+                f"現價 {current_price:.2f} 元（{change_pct:+.2f}%），{detail_text}，留意處置風險！"
             ),
             trigger_value=current_price,
             threshold_value=trigger_price,

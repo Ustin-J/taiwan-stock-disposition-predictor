@@ -143,11 +143,19 @@ function getAlertBadgeStyle(alertType: string) {
 function formatTime(iso: string) {
   try {
     const d = new Date(iso);
-    return d.toLocaleTimeString("zh-TW", {
+    if (Number.isNaN(d.getTime())) return iso;
+    const tz = "Asia/Taipei";
+    const dDate = d.toLocaleDateString("en-CA", { timeZone: tz });
+    const nowDate = new Date().toLocaleDateString("en-CA", { timeZone: tz });
+    const hhmm = d.toLocaleTimeString("zh-TW", {
+      timeZone: tz,
       hour: "2-digit",
       minute: "2-digit",
       hour12: false,
     });
+    if (dDate === nowDate) return hhmm;
+    const [, mm, dd] = dDate.split("-");
+    return `${mm}/${dd} ${hhmm}`;
   } catch {
     return iso;
   }
@@ -457,7 +465,7 @@ export function TopNav({
                                 <span className="w-2 h-2 rounded-full bg-red-500 shrink-0" />
                               )}
                             </div>
-                            <span className="text-[11px] font-mono text-slate-500 shrink-0">
+                            <span className="text-[11px] font-mono text-slate-500 shrink-0 whitespace-nowrap">
                               {formatTime(alert.triggered_at)}
                             </span>
                           </div>

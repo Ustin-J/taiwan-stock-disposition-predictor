@@ -152,6 +152,7 @@ export async function getDispositionStats(params: {
   offense_type?: OffenseTypeFilter;
   total_days?: DispositionTotalDays;
   lookback_days?: number;
+  since_date?: string;
   forceMock?: boolean;
 }): Promise<ApiResult<DispositionStatsResponse>> {
   const { forceMock: _ignored, ...query } = params;

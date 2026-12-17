@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Bar,
   BarChart,
@@ -30,6 +30,7 @@ import type {
   SignalBacktestExitTiming,
   SignalBacktestResponse,
   SignalBacktestSummaryItem,
+  TimelineStatItem,
 } from "@/types/api";
 
 interface StatsTabProps {
@@ -59,8 +60,12 @@ export function StatsTab({ forceMock, onDataSourceChange, onSelectStock }: Stats
   const [market, setMarket] = useState<MarketType>("ALL");
   const [totalDaysFilter, setTotalDaysFilter] = useState<DispositionTotalDays>("ALL");
   const [offenseType, setOffenseType] = useState<OffenseTypeFilter>("ALL");
-  const [lookbackDays, setLookbackDays] = useState<number>(60);
+  const [periodMode, setPeriodMode] = useState<string>("60");
   const [stats, setStats] = useState<DispositionStatsResponse | null>(null);
+  const [onlyReleased, setOnlyReleased] = useState<boolean>(false);
+  const [caseSearch, setCaseSearch] = useState<string>("");
+  const [casePage, setCasePage] = useState<number>(1);
+  const [casePageSize, setCasePageSize] = useState<number>(30);
   const [loading, setLoading] = useState(true);
   const [isInitializing, setIsInitializing] = useState(true);
   const [syncMessage, setSyncMessage] = useState<string>("");
@@ -78,11 +83,13 @@ export function StatsTab({ forceMock, onDataSourceChange, onSelectStock }: Stats
   const fetchStats = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
     try {
+      const isSinceNewRule = periodMode === "since:2026-08-10";
       const res = await getDispositionStats({
         market,
         total_days: totalDaysFilter,
         offense_type: offenseType,
-        lookback_days: lookbackDays,
+        lookback_days: isSinceNewRule ? 3650 : Number(periodMode),
+        since_date: isSinceNewRule ? "2026-08-10" : undefined,
       });
       setStats(res.data);
       setIsInitializing(Boolean(res.data.is_initializing));
@@ -95,7 +102,7 @@ export function StatsTab({ forceMock, onDataSourceChange, onSelectStock }: Stats
     } finally {
       setLoading(false);
     }
-  }, [market, totalDaysFilter, offenseType, lookbackDays, onDataSourceChange]);
+  }, [market, totalDaysFilter, offenseType, periodMode, onDataSourceChange]);
 
   const fetchBacktest = useCallback(async (silent = false) => {
     if (!silent) setBtLoading(true);
@@ -117,6 +124,39 @@ export function StatsTab({ forceMock, onDataSourceChange, onSelectStock }: Stats
   useEffect(() => {
     fetchStats();
   }, [fetchStats]);
+
+  useEffect(() => {
+    setCasePage(1);
+  }, [onlyReleased, caseSearch, casePageSize, stats]);
+
+  const filteredCases = useMemo(() => {
+    const all = stats?.recent_cases ?? [];
+    const q = caseSearch.trim().toLowerCase();
+    return all.filter((c) => {
+      if (onlyReleased && (c.post_1d_pct === null || c.post_1d_pct === undefined)) {
+        return false;
+      }
+      if (q) {
+        const hitId = c.stock_id.toLowerCase().includes(q);
+        const hitName = c.stock_name.toLowerCase().includes(q);
+        if (!hitId && !hitName) return false;
+      }
+      return true;
+    });
+  }, [stats?.recent_cases, onlyReleased, caseSearch]);
+
+  const totalCasePages = useMemo(() => {
+    if (casePageSize === 0 || filteredCases.length === 0) return 1;
+    return Math.max(1, Math.ceil(filteredCases.length / casePageSize));
+  }, [filteredCases.length, casePageSize]);
+
+  const safeCasePage = Math.min(casePage, totalCasePages);
+
+  const pagedCases = useMemo(() => {
+    if (casePageSize === 0) return filteredCases;
+    const start = (safeCasePage - 1) * casePageSize;
+    return filteredCases.slice(start, start + casePageSize);
+  }, [filteredCases, casePageSize, safeCasePage]);
 
   useEffect(() => {
     if (subTab === "signal-backtest") {
@@ -619,16 +659,19 @@ export function StatsTab({ forceMock, onDataSourceChange, onSelectStock }: Stats
           </div>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           <select
-            value={lookbackDays}
-            onChange={(e) => setLookbackDays(Number(e.target.value))}
+            value={periodMode}
+            onChange={(e) => setPeriodMode(e.target.value)}
             className="bg-[#0B0E14] border border-[#1F2737] rounded-lg px-2.5 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-amber-500/50"
           >
-            <option value={30}>近 30 日樣本</option>
-            <option value={60}>近 60 日樣本</option>
-            <option value={90}>近 90 日樣本</option>
-            <option value={180}>近 180 日樣本</option>
+            <option value="30">近 30 日樣本</option>
+            <option value="60">近 60 日樣本</option>
+            <option value="90">近 90 日樣本</option>
+            <option value="180">近 180 日樣本</option>
+            <option value="since:2026-08-10">新制以來 (2026/08/10 起)</option>
+            <option value="365">近 365 日樣本</option>
+            <option value="3650">全部歷史樣本</option>
           </select>
           <div className="text-xs text-slate-400">
             有效樣本數：
@@ -636,6 +679,11 @@ export function StatsTab({ forceMock, onDataSourceChange, onSelectStock }: Stats
               {stats?.sample_count ?? 0}
             </span>{" "}
             筆
+            {stats?.date_from && stats?.date_to && (
+              <span className="ml-2 text-[11px] font-mono text-slate-500">
+                {stats.date_from.replace(/-/g, "/")} ～ {stats.date_to.replace(/-/g, "/")}
+              </span>
+            )}
           </div>
         </div>
       </div>
@@ -681,17 +729,26 @@ export function StatsTab({ forceMock, onDataSourceChange, onSelectStock }: Stats
                       tickFormatter={(v) => `${v}%`}
                     />
                     <Tooltip
-                      contentStyle={{
-                        backgroundColor: "#0B0E14",
-                        borderColor: "#263145",
-                        borderRadius: "8px",
-                        fontSize: "12px",
-                        color: "#E2E8F0",
+                      content={({ active, payload }) => {
+                        if (!active || !payload || payload.length === 0) return null;
+                        const row = payload[0]?.payload as TimelineStatItem | undefined;
+                        if (!row) return null;
+                        return (
+                          <div className="rounded-lg border border-[#263145] bg-[#0B0E14] px-3 py-2 text-xs text-slate-200 shadow-lg">
+                            <div className="font-bold text-slate-100 mb-1">{row.label}</div>
+                            <div className="font-mono">
+                              平均漲跌幅：
+                              <span className={row.avg_return_pct >= 0 ? "text-red-400" : "text-emerald-400"}>
+                                {row.avg_return_pct > 0 ? "+" : ""}
+                                {row.avg_return_pct.toFixed(2)}%
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-slate-400 font-mono mt-1">
+                              實際樣本：{row.sample_size} 筆
+                            </div>
+                          </div>
+                        );
                       }}
-                      formatter={(value: number) => [
-                        typeof value === "number" ? `${value > 0 ? "+" : ""}${value.toFixed(2)}%` : "-",
-                        "平均漲跌幅",
-                      ]}
                     />
                     <ReferenceLine y={0} stroke="#475569" />
                     <Bar dataKey="avg_return_pct" radius={[4, 4, 0, 0]}>
@@ -745,17 +802,25 @@ export function StatsTab({ forceMock, onDataSourceChange, onSelectStock }: Stats
                       tickFormatter={(v) => `${v}%`}
                     />
                     <Tooltip
-                      contentStyle={{
-                        backgroundColor: "#0B0E14",
-                        borderColor: "#263145",
-                        borderRadius: "8px",
-                        fontSize: "12px",
-                        color: "#E2E8F0",
+                      content={({ active, payload }) => {
+                        if (!active || !payload || payload.length === 0) return null;
+                        const row = payload[0]?.payload as TimelineStatItem | undefined;
+                        if (!row) return null;
+                        return (
+                          <div className="rounded-lg border border-[#263145] bg-[#0B0E14] px-3 py-2 text-xs text-slate-200 shadow-lg">
+                            <div className="font-bold text-slate-100 mb-1">{row.label}</div>
+                            <div className="font-mono text-red-400">
+                              紅 K 機率：{row.red_k_prob_pct.toFixed(1)}%
+                            </div>
+                            <div className="font-mono text-emerald-400">
+                              黑 K 機率：{row.black_k_prob_pct.toFixed(1)}%
+                            </div>
+                            <div className="text-[11px] text-slate-400 font-mono mt-1">
+                              實際樣本：{row.sample_size} 筆
+                            </div>
+                          </div>
+                        );
                       }}
-                      formatter={(value: number, name: string) => [
-                        typeof value === "number" ? `${value.toFixed(1)}%` : "-",
-                        name,
-                      ]}
                     />
                     <Legend
                       wrapperStyle={{ fontSize: "12px", paddingTop: "8px" }}
@@ -781,13 +846,72 @@ export function StatsTab({ forceMock, onDataSourceChange, onSelectStock }: Stats
 
           {/* 個案明細表 */}
           <section className="rounded-xl bg-[#12161F] border border-[#1F2737] overflow-hidden">
-            <div className="px-4 py-3 border-b border-[#1F2737] bg-[#161B26] flex items-center justify-between">
-              <h3 className="text-xs font-bold text-slate-100">
-                歷史處置個案明細表
-              </h3>
-              <span className="text-[11px] font-mono text-slate-400">
-                共 {stats.recent_cases.length} 筆代表樣本
-              </span>
+            <div className="px-4 py-3 border-b border-[#1F2737] bg-[#161B26] flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <h3 className="text-xs font-bold text-slate-100">
+                  歷史處置個案明細表
+                </h3>
+                <span className="text-[11px] font-mono text-slate-400">
+                  {filteredCases.length !== stats.recent_cases.length
+                    ? `顯示 ${filteredCases.length} / ${stats.recent_cases.length} 筆`
+                    : `共 ${stats.recent_cases.length} 筆樣本`}
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setOnlyReleased((prev) => !prev)}
+                  title="僅篩選下方明細表（不影響上方統計圖表）"
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border transition-colors cursor-pointer ${
+                    onlyReleased
+                      ? "bg-amber-500/20 text-amber-300 border-amber-500/50"
+                      : "bg-[#0B0E14] text-slate-400 border-[#1F2737] hover:text-slate-200"
+                  }`}
+                >
+                  僅看已出關
+                </button>
+                <input
+                  type="text"
+                  value={caseSearch}
+                  onChange={(e) => setCaseSearch(e.target.value)}
+                  placeholder="搜尋代碼或名稱..."
+                  className="w-36 sm:w-44 bg-[#0B0E14] border border-[#1F2737] rounded-lg px-2.5 py-1 text-xs text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-amber-500/50"
+                />
+                <select
+                  value={casePageSize}
+                  onChange={(e) => setCasePageSize(Number(e.target.value))}
+                  className="bg-[#0B0E14] border border-[#1F2737] rounded-lg px-2 py-1 text-[11px] text-slate-300 focus:outline-none focus:border-amber-500/50"
+                >
+                  <option value={30}>每頁 30 筆</option>
+                  <option value={50}>每頁 50 筆</option>
+                  <option value={100}>每頁 100 筆</option>
+                  <option value={0}>全部</option>
+                </select>
+                {casePageSize > 0 && filteredCases.length > 0 && (
+                  <div className="flex items-center gap-1 text-[11px] font-mono text-slate-400">
+                    <button
+                      type="button"
+                      disabled={safeCasePage <= 1}
+                      onClick={() => setCasePage((p) => Math.max(1, p - 1))}
+                      className="px-2 py-1 rounded border border-[#1F2737] bg-[#0B0E14] text-slate-300 disabled:opacity-40 hover:bg-[#1A2130] cursor-pointer disabled:cursor-not-allowed"
+                    >
+                      上一頁
+                    </button>
+                    <span className="px-1.5">
+                      {safeCasePage} / {totalCasePages}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={safeCasePage >= totalCasePages}
+                      onClick={() => setCasePage((p) => Math.min(totalCasePages, p + 1))}
+                      className="px-2 py-1 rounded border border-[#1F2737] bg-[#0B0E14] text-slate-300 disabled:opacity-40 hover:bg-[#1A2130] cursor-pointer disabled:cursor-not-allowed"
+                    >
+                      下一頁
+                    </button>
+                  </div>
+                )}
+              </div>
             </div>
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse">
@@ -810,7 +934,7 @@ export function StatsTab({ forceMock, onDataSourceChange, onSelectStock }: Stats
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#1F2737] text-xs font-mono tabular-nums">
-                  {stats.recent_cases.length === 0 ? (
+                  {pagedCases.length === 0 ? (
                     <tr>
                       <td
                         colSpan={14}
@@ -820,9 +944,9 @@ export function StatsTab({ forceMock, onDataSourceChange, onSelectStock }: Stats
                       </td>
                     </tr>
                   ) : (
-                    stats.recent_cases.map((c) => (
+                    pagedCases.map((c, idx) => (
                       <tr
-                        key={`${c.stock_id}-${c.period}`}
+                        key={`${c.stock_id}-${c.period}-${idx}`}
                         onDoubleClick={() => onSelectStock?.(c.stock_id)}
                         className="hover:bg-[#181D29]"
                       >

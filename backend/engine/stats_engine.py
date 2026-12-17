@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Optional
 
 from sqlalchemy import desc, select
@@ -93,10 +93,11 @@ def compute_disposition_performance(
     offense_type: str = "ALL",
     total_days: str = "ALL",
     lookback_days: int = 60,
+    since_date: Optional[date] = None,
 ) -> dict[str, Any]:
-    """Compute 11-day consecutive timeline_stats and recent_cases."""
+    """Compute 11-day consecutive timeline_stats and all matching recent_cases."""
     today = datetime.now(TZ_TAIPEI).date()
-    cutoff_date = today - timedelta(days=max(1, lookback_days))
+    cutoff_date = since_date if since_date is not None else (today - timedelta(days=max(1, lookback_days)))
 
     stmt = select(DispositionHistory).where(DispositionHistory.start_date >= cutoff_date)
     if market != "ALL":
@@ -198,38 +199,39 @@ def compute_disposition_performance(
             else:
                 case_returns[key] = None
 
-        if len(recent_cases) < 20:
-            disp_total_pct = (
-                _pct(during_quotes[-1].close, base_close or during_quotes[0].open)
-                if during_quotes
-                else None
-            )
-            recent_cases.append(
-                {
-                    "stock_id": case.stock_id,
-                    "stock_name": case.stock_name,
-                    "market": case.market,
-                    "matching_interval_min": case.matching_interval_min,
-                    "offense_type": case.offense_type,
-                    "period": f"{case.start_date.strftime('%m/%d')}~{case.end_date.strftime('%m/%d')}",
-                    "pre_2d_pct": case_returns["pre_2d"],
-                    "pre_1d_pct": case_returns["pre_1d"],
-                    "disp_1d_pct": case_returns["disp_1d"],
-                    "disp_2d_pct": case_returns["disp_2d"],
-                    "disp_3d_pct": case_returns["disp_3d"],
-                    "disp_4d_pct": case_returns["disp_4d"],
-                    "disp_5d_pct": case_returns["disp_5d"],
-                    "disp_6d_pct": case_returns["disp_6d"],
-                    "disp_7d_pct": case_returns["disp_7d"],
-                    "disp_total_pct": disp_total_pct,
-                    "post_1d_pct": case_returns["post_1d"],
-                    "post_2d_pct": case_returns["post_2d"],
-                }
-            )
+        disp_total_pct = (
+            _pct(during_quotes[-1].close, base_close or during_quotes[0].open)
+            if during_quotes
+            else None
+        )
+        recent_cases.append(
+            {
+                "stock_id": case.stock_id,
+                "stock_name": case.stock_name,
+                "market": case.market,
+                "matching_interval_min": case.matching_interval_min,
+                "offense_type": case.offense_type,
+                "period": f"{case.start_date.strftime('%m/%d')}~{case.end_date.strftime('%m/%d')}",
+                "pre_2d_pct": case_returns["pre_2d"],
+                "pre_1d_pct": case_returns["pre_1d"],
+                "disp_1d_pct": case_returns["disp_1d"],
+                "disp_2d_pct": case_returns["disp_2d"],
+                "disp_3d_pct": case_returns["disp_3d"],
+                "disp_4d_pct": case_returns["disp_4d"],
+                "disp_5d_pct": case_returns["disp_5d"],
+                "disp_6d_pct": case_returns["disp_6d"],
+                "disp_7d_pct": case_returns["disp_7d"],
+                "disp_total_pct": disp_total_pct,
+                "post_1d_pct": case_returns["post_1d"],
+                "post_2d_pct": case_returns["post_2d"],
+            }
+        )
 
     timeline_stats = [
         _aggregate_bucket(key, label, bucket_samples[key]) for key, label in TIMELINE_BUCKETS
     ]
+    date_from = min((c.start_date for c in cases), default=None)
+    date_to = max((c.start_date for c in cases), default=None)
 
     return {
         "filters": {
@@ -238,8 +240,11 @@ def compute_disposition_performance(
             "offense_type": offense_type,
             "total_days": total_days,
             "lookback_days": lookback_days,
+            "since_date": since_date.isoformat() if since_date else None,
         },
         "sample_count": len(cases),
+        "date_from": date_from.isoformat() if date_from else None,
+        "date_to": date_to.isoformat() if date_to else None,
         "timeline_stats": timeline_stats,
         "recent_cases": recent_cases,
     }

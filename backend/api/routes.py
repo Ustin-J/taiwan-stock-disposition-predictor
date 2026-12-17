@@ -451,18 +451,43 @@ def _compute_dispositions_payload(
             if is_ma20_pullback:
                 spike_strategy_tags.append("柳暗花明")
             if spike_strategy_tags:
-                spike_event = volume_spike_monitor.on_quote_tick(
+                ma20_vols = [
+                    int(q.volume_lots)
+                    for q in stock_quotes
+                    if q.trade_date < today_tw and q.volume_lots is not None
+                ][-20:]
+                ma20_vol_lots = (sum(ma20_vols) / float(len(ma20_vols))) if ma20_vols else None
+                limit_down_raw = rt_q.get("limit_down_price")
+                limit_down_p = float(limit_down_raw) if limit_down_raw is not None else None
+                trade_ts = None
+                if rt_q.get("last_trade_ts"):
+                    try:
+                        trade_ts = datetime.fromisoformat(str(rt_q["last_trade_ts"]))
+                    except Exception:
+                        trade_ts = None
+
+                spike_events = volume_spike_monitor.evaluate_tick(
                     stock_id=stock_id,
                     stock_name=latest.stock_name,
                     strategy_tags=spike_strategy_tags,
                     price=current_price,
                     change_pct=daily_change_pct,
                     cum_volume=volume_lots,
+                    ma20_vol_lots=ma20_vol_lots,
                     day_low=eff_low,
+                    limit_down_price=limit_down_p,
+                    bid1_price=rt_q.get("bid1_price"),
+                    bid1_vol=rt_q.get("bid1_vol"),
+                    ask1_price=rt_q.get("ask1_price"),
+                    ask1_vol=rt_q.get("ask1_vol"),
+                    vwap=rt_q.get("vwap"),
+                    match_history=rt_q.get("match_history"),
+                    trade_timestamp=trade_ts,
                     timestamp=datetime.now(TZ_TAIPEI),
+                    quote_source=str(rt_q.get("source") or "public"),
                     market=latest.market,
                 )
-                if spike_event:
+                for spike_event in spike_events:
                     db.add(
                         Alert(
                             stock_id=spike_event["stock_id"],
@@ -790,8 +815,15 @@ def get_disposition_performance(
     offense_type: str = Query("ALL"),
     total_days: str = Query("ALL"),
     lookback_days: int = Query(60, ge=1, le=3650),
+    since_date: Optional[str] = Query(None, description="Optional YYYY-MM-DD lower bound for start_date"),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
+    since_dt: Optional[date] = None
+    if since_date and since_date.strip():
+        try:
+            since_dt = date.fromisoformat(since_date.strip())
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Invalid since_date format; expected YYYY-MM-DD") from exc
     res = compute_disposition_performance(
         db=db,
         market=market,
@@ -799,6 +831,7 @@ def get_disposition_performance(
         offense_type=offense_type,
         total_days=total_days,
         lookback_days=lookback_days,
+        since_date=since_dt,
     )
     sync = get_sync_state()
     res["is_initializing"] = sync["is_initializing"]

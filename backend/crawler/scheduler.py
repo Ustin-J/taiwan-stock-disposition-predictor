@@ -335,10 +335,34 @@ def run_intraday_disposition_and_prediction_monitor() -> None:
                             "trade_date": dq.trade_date,
                             "close": dq.close,
                             "low": dq.low,
+                            "volume_lots": dq.volume_lots,
                         }
                     )
 
+        ma20_vol_map: dict[str, float] = {}
+        for sid, q_rows in quotes_by_stock.items():
+            vols = [
+                int(r["volume_lots"])
+                for r in q_rows
+                if r["trade_date"] < today_tw and r.get("volume_lots") is not None
+            ][-20:]
+            if vols:
+                ma20_vol_map[sid] = round(sum(vols) / float(len(vols)), 2)
+
         # Step 2: Fetch MIS/Yahoo realtime quotes OUTSIDE any DB session (timeout=4.0s)
+        if disp_snapshots:
+            try:
+                from backend.services.stock_providers import get_stock_provider
+
+                stk_prov = get_stock_provider()
+                if stk_prov.provider_name == "yuanta" and hasattr(stk_prov, "ensure_disposition_subscribed"):
+                    stk_prov.ensure_disposition_subscribed(
+                        list(disp_snapshots.keys()),
+                        {sid: d["market"] for sid, d in disp_snapshots.items()},
+                    )
+            except Exception:
+                pass
+
         all_market_map = {**pred_market_map, **{sid: d["market"] for sid, d in disp_snapshots.items()}}
         realtime_overrides: dict[str, dict[str, Any]] = {}
         if all_market_map:
@@ -444,18 +468,35 @@ def run_intraday_disposition_and_prediction_monitor() -> None:
                 if not spike_strategy_tags:
                     continue
 
-                spike_event = volume_spike_monitor.on_quote_tick(
+                trade_ts = None
+                if rt_q.get("last_trade_ts"):
+                    try:
+                        trade_ts = datetime.fromisoformat(str(rt_q["last_trade_ts"]))
+                    except Exception:
+                        trade_ts = None
+
+                spike_events = volume_spike_monitor.evaluate_tick(
                     stock_id=stock_id,
                     stock_name=disp["stock_name"],
                     strategy_tags=spike_strategy_tags,
                     price=current_price,
                     change_pct=daily_change_pct,
                     cum_volume=volume_lots,
+                    ma20_vol_lots=ma20_vol_map.get(stock_id),
                     day_low=eff_low,
+                    limit_down_price=limit_down_price,
+                    bid1_price=rt_q.get("bid1_price"),
+                    bid1_vol=rt_q.get("bid1_vol"),
+                    ask1_price=rt_q.get("ask1_price"),
+                    ask1_vol=rt_q.get("ask1_vol"),
+                    vwap=rt_q.get("vwap"),
+                    match_history=rt_q.get("match_history"),
+                    trade_timestamp=trade_ts,
                     timestamp=now_tw,
+                    quote_source=str(rt_q.get("source") or "public"),
                     market=disp["market"],
                 )
-                if spike_event:
+                for spike_event in spike_events:
                     session.add(
                         Alert(
                             stock_id=spike_event["stock_id"],

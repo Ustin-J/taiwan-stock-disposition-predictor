@@ -209,6 +209,7 @@ class StatsFilters(BaseModel):
     offense_type: str
     total_days: str = "ALL"
     lookback_days: int
+    since_date: Optional[str] = None
 
 
 class TimelineStatItem(BaseModel):
@@ -245,6 +246,8 @@ class RecentCaseItem(BaseModel):
 class DispositionPerformanceResponse(BaseModel):
     filters: StatsFilters
     sample_count: int
+    date_from: Optional[str] = None
+    date_to: Optional[str] = None
     timeline_stats: list[TimelineStatItem]
     recent_cases: list[RecentCaseItem]
     is_initializing: bool = False

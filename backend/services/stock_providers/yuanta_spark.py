@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 import logging
 import os
 from pathlib import Path
@@ -74,6 +74,10 @@ class YuantaSparkStockProvider(PublicFreeStockProvider):
         self._yk_ticks: dict[str, dict[str, dict[str, Any]]] = {}  # sid -> {hm: {time, price, volume_lots, pv}}
         self._base_cache: dict[str, tuple[float, dict[str, Any]]] = {}
         self._list_subs: set[str] = set()
+        self._disp_subs: set[str] = set()
+        self._txf_backfill_started: set[str] = set()
+        self._txf_backfill_events: dict[str, threading.Event] = {}
+        self._txf_backfill_lock = threading.Lock()
 
     @property
     def provider_name(self) -> str:
@@ -94,6 +98,20 @@ class YuantaSparkStockProvider(PublicFreeStockProvider):
         if norm == "TPEX":
             return enum_mkt.TWOTC
         return enum_mkt.TWSE
+
+    @staticmethod
+    def _parse_hms_from_yuanta_time(t_obj: Any, today_iso: str) -> Optional[str]:
+        if t_obj is None:
+            return None
+        try:
+            hh = int(getattr(t_obj, "bytHour", getattr(t_obj, "Hour", 0)))
+            mm = int(getattr(t_obj, "bytMin", getattr(t_obj, "Minute", 0)))
+            ss = int(getattr(t_obj, "bytSec", getattr(t_obj, "Second", 0)))
+            if 0 <= hh <= 23 and 0 <= mm <= 59 and 0 <= ss <= 59:
+                return f"{today_iso}T{hh:02d}:{mm:02d}:{ss:02d}+08:00"
+        except Exception:
+            pass
+        return None
 
     @staticmethod
     def _parse_hhmm_from_yuanta_time(t_obj: Any) -> Optional[str]:
@@ -119,7 +137,14 @@ class YuantaSparkStockProvider(PublicFreeStockProvider):
             t_part = parts[-1]
             hms = t_part.split(":")
             if len(hms) >= 2 and hms[0].isdigit() and hms[1].isdigit():
-                return f"{int(hms[0]):02d}:{int(hms[1]):02d}"
+                hh = int(hms[0])
+                mm = int(hms[1])
+                if "下午" in s and hh < 12:
+                    hh += 12
+                elif "上午" in s and hh == 12:
+                    hh = 0
+                if 0 <= hh <= 23 and 0 <= mm <= 59:
+                    return f"{hh:02d}:{mm:02d}"
         digits = "".join(ch for ch in s if ch.isdigit())
         if len(digits) >= 4:
             hh = int(digits[:2])
@@ -127,6 +152,21 @@ class YuantaSparkStockProvider(PublicFreeStockProvider):
             if 0 <= hh <= 23 and 0 <= mm <= 59:
                 return f"{hh:02d}:{mm:02d}"
         return None
+
+    @staticmethod
+    def _is_valid_session_hm(sid: str, hm: str) -> bool:
+        up = sid.upper()
+        if up == "TXFPM1":
+            return hm >= "15:00" or hm <= "05:00"
+        if up.startswith("TXF"):
+            return "08:45" <= hm <= "13:45"
+        return "09:00" <= hm <= "13:30"
+
+    @staticmethod
+    def _normalize_txf_price(sid: str, p: float) -> float:
+        if sid.upper().startswith("TXF") and 0 < p < 10000:
+            return round(p * 10.0, 2)
+        return round(p, 2)
 
     @staticmethod
     def _to_float(val: Any) -> Optional[float]:
@@ -224,8 +264,9 @@ class YuantaSparkStockProvider(PublicFreeStockProvider):
                     v = self._to_int(getattr(row, "DealVol", None)) or 0
                     if not hm or p is None:
                         continue
-                    if not sid.upper().startswith("TXF") and (hm < "09:00" or hm > "13:30"):
+                    if not self._is_valid_session_hm(sid, hm):
                         continue
+                    p = self._normalize_txf_price(sid, p)
                     b = buckets.setdefault(hm, {"time": hm, "price": p, "volume_lots": 0, "pv": 0.0})
                     b["price"] = p
                     b["volume_lots"] += v
@@ -236,6 +277,10 @@ class YuantaSparkStockProvider(PublicFreeStockProvider):
                         existing = self._yk_ticks.setdefault(sid, {})
                         for hm, b in buckets.items():
                             existing.setdefault(hm, b)
+                        q = self._yk_quotes.setdefault(sid, {"stock_id": sid, "data_date": today_iso})
+                        if not q.get("last_trade_ts"):
+                            last_hm = max(buckets.keys())
+                            q["last_trade_ts"] = f"{today_iso}T{last_hm}:00+08:00"
                         ev = self._sub_events.get(sid)
                         if ev:
                             ev.set()
@@ -245,18 +290,22 @@ class YuantaSparkStockProvider(PublicFreeStockProvider):
                 sid = str(getattr(objValue, "StkCode", "")).strip()
                 p = self._to_float(getattr(objValue, "DealPrice", None))
                 v = self._to_int(getattr(objValue, "DealVol", None)) or 0
-                hm = self._parse_hhmm_from_yuanta_time(getattr(objValue, "Time", None))
+                t_obj = getattr(objValue, "Time", None)
+                hm = self._parse_hhmm_from_yuanta_time(t_obj)
+                hms_iso = self._parse_hms_from_yuanta_time(t_obj, today_iso)
                 if not sid or p is None:
                     return
+                p = self._normalize_txf_price(sid, p)
                 with self._yk_lock:
                     self._reset_daily_state_if_needed(today_iso)
                     q = self._yk_quotes.setdefault(sid, {"stock_id": sid, "data_date": today_iso})
                     q["price"] = p
                     if v > 0:
                         q["trade_volume_lots"] = v
+                    if hms_iso:
+                        q["last_trade_ts"] = hms_iso
                     q["last_updated"] = _now_iso()
-                    is_txf = sid.upper().startswith("TXF")
-                    if hm and (is_txf or ("09:00" <= hm <= "13:30")):
+                    if hm and self._is_valid_session_hm(sid, hm):
                         tb = self._yk_ticks.setdefault(sid, {})
                         b = tb.setdefault(hm, {"time": hm, "price": p, "volume_lots": 0, "pv": 0.0})
                         b["price"] = p
@@ -283,12 +332,7 @@ class YuantaSparkStockProvider(PublicFreeStockProvider):
                         self._reset_daily_state_if_needed(today_iso)
                         q = self._yk_quotes.setdefault(sid, {"stock_id": sid, "data_date": today_iso})
                         if p is not None:
-                            q["price"] = p
-                            if sid.upper().startswith("TXF"):
-                                hm_now = datetime.now(TAIPEI_TZ).strftime("%H:%M")
-                                tb = self._yk_ticks.setdefault(sid, {})
-                                b = tb.setdefault(hm_now, {"time": hm_now, "price": p, "volume_lots": 0, "pv": 0.0})
-                                b["price"] = p
+                            q["price"] = self._normalize_txf_price(sid, p)
                         if vol is not None:
                             q["trade_volume_lots"] = vol
                         if tvol is not None:
@@ -605,6 +649,73 @@ class YuantaSparkStockProvider(PublicFreeStockProvider):
         except Exception as exc:
             logger.warning("Yuanta ensure_list_subscribed failed: %s", exc)
 
+    def ensure_disposition_subscribed(
+        self,
+        stock_ids: list[str],
+        market_map: Optional[dict[str, str]] = None,
+    ) -> None:
+        """Subscribe active disposition stocks to FiveTickA + StockTick + once-per-day GetStkTickDetail."""
+        clean_ids = list(dict.fromkeys(sid.strip() for sid in stock_ids if sid and sid.strip()))
+        if not clean_ids or not self._ensure_connected() or self._api is None:
+            return
+
+        # Ensure WatchlistAll is subscribed first
+        self.ensure_list_subscribed(clean_ids, market_map)
+
+        need_disp: list[str] = []
+        need_backfill: list[str] = []
+        with self._yk_lock:
+            total_active = len(self._disp_subs | self._list_subs | set(self._subs))
+            for sid in clean_ids:
+                if sid not in self._disp_subs:
+                    if total_active >= self.MAX_SUBSCRIPTIONS:
+                        break
+                    self._disp_subs.add(sid)
+                    need_disp.append(sid)
+                    total_active += 1
+                if not self._yk_ticks.get(sid):
+                    need_backfill.append(sid)
+
+        if not need_disp and not need_backfill:
+            return
+
+        try:
+            List = self._dotnet_types["List"]
+            FiveCls = self._dotnet_types["FiveTickA"]
+            TickCls = self._dotnet_types["StockTick"]
+            TickSel = self._dotnet_types["enumStkTickSelectType"]
+
+            for sid in need_backfill:
+                if sid in need_disp or sid in self._disp_subs:
+                    try:
+                        self._api.GetStkTickDetail(
+                            self._account,
+                            self._to_yuanta_market((market_map or {}).get(sid)),
+                            sid,
+                            TickSel(1),
+                        )
+                    except Exception:
+                        pass
+
+            if need_disp:
+                f_list = List[FiveCls]()
+                t_list = List[TickCls]()
+                for sid in need_disp:
+                    mkt = self._to_yuanta_market((market_map or {}).get(sid))
+                    f_item = FiveCls()
+                    f_item.MarketType = mkt
+                    f_item.StockCode = sid
+                    f_list.Add(f_item)
+
+                    t_item = TickCls()
+                    t_item.MarketType = mkt
+                    t_item.StockCode = sid
+                    t_list.Add(t_item)
+                self._api.SubscribeFiveTickA(self._account, f_list)
+                self._api.SubscribeStockTick(self._account, t_list)
+        except Exception as exc:
+            logger.warning("Yuanta ensure_disposition_subscribed failed: %s", exc)
+
     def get_memory_quotes(self, stock_ids: list[str]) -> list[dict[str, Any]]:
         """Read latest pushed quotes purely from memory (<0.1ms, zero DB/API calls)."""
         from backend.crawler.realtime import estimate_eod_volume
@@ -612,8 +723,9 @@ class YuantaSparkStockProvider(PublicFreeStockProvider):
         today_iso = datetime.now(TAIPEI_TZ).date().isoformat()
         out: list[dict[str, Any]] = []
         with self._yk_lock:
-            for sid in stock_ids:
-                q_snap = self._yk_quotes.get(sid.strip())
+            for sid_raw in stock_ids:
+                sid = sid_raw.strip()
+                q_snap = self._yk_quotes.get(sid)
                 if not q_snap or q_snap.get("price") is None:
                     continue
                 price = float(q_snap["price"])
@@ -624,9 +736,34 @@ class YuantaSparkStockProvider(PublicFreeStockProvider):
                     else 0.0
                 )
                 vol_lots = int(q_snap.get("volume_lots") or 0)
+
+                ob = self._yk_orderbooks.get(sid) or {}
+                bids = ob.get("bids") or []
+                asks = ob.get("asks") or []
+                bid1_price = bids[0]["price"] if bids else None
+                bid1_vol = bids[0]["volume_lots"] if bids else None
+                ask1_price = asks[0]["price"] if asks else None
+                ask1_vol = asks[0]["volume_lots"] if asks else None
+
+                ticks_map = self._yk_ticks.get(sid) or {}
+                ordered_hms = sorted(ticks_map.keys())
+                match_history: list[dict[str, Any]] = []
+                total_pv = 0.0
+                total_tick_vol = 0
+                for hm in ordered_hms:
+                    b = ticks_map[hm]
+                    bv = int(b.get("volume_lots") or 0)
+                    bp = float(b.get("price") or 0.0)
+                    bpv = float(b.get("pv") or (bp * bv))
+                    if bv > 0 and bp > 0:
+                        total_pv += bpv
+                        total_tick_vol += bv
+                        match_history.append({"time": hm, "price": bp, "volume_lots": bv})
+                vwap = round(total_pv / total_tick_vol, 2) if total_tick_vol > 0 else None
+
                 out.append(
                     {
-                        "stock_id": sid.strip(),
+                        "stock_id": sid,
                         "price": price,
                         "open": q_snap.get("open"),
                         "high": q_snap.get("high"),
@@ -637,6 +774,13 @@ class YuantaSparkStockProvider(PublicFreeStockProvider):
                         "est_volume_lots": estimate_eod_volume(vol_lots),
                         "limit_up_price": q_snap.get("limit_up"),
                         "limit_down_price": q_snap.get("limit_down"),
+                        "bid1_price": bid1_price,
+                        "bid1_vol": bid1_vol,
+                        "ask1_price": ask1_price,
+                        "ask1_vol": ask1_vol,
+                        "vwap": vwap,
+                        "match_history": match_history,
+                        "last_trade_ts": q_snap.get("last_trade_ts"),
                         "quote_date": q_snap.get("data_date") or today_iso,
                         "source": "yuanta",
                     }
@@ -896,11 +1040,152 @@ class YuantaSparkStockProvider(PublicFreeStockProvider):
             return day_code, "日盤收盤", False
         return "TXFPM1", "夜盤收盤", False
 
+    @staticmethod
+    def _compute_day_txf_code(dt: datetime) -> str:
+        y, m = dt.year, dt.month
+        first_wed = 1 + (2 - date(y, m, 1).weekday()) % 7
+        third_wed = first_wed + 14
+        settlement_dt = datetime(y, m, third_wed, 13, 30, tzinfo=TAIPEI_TZ)
+        if dt > settlement_dt:
+            m += 1
+            if m > 12:
+                m = 1
+                y += 1
+        month_code = chr(ord("A") + m - 1)
+        return f"TXF{month_code}{str(y)[-1]}"
+
+    def _backfill_txf_1m_from_taifex(self, contract_code: str, day_code: str, done_ev: threading.Event) -> None:
+        """Backfill opening-to-now 1-minute TXF bars from TAIFEX MIS getChartData1M (read-only)."""
+        try:
+            import requests
+
+            headers = {
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+                "Accept": "application/json, text/plain, */*",
+                "Content-Type": "application/json",
+                "Referer": "https://mis.taifex.com.tw/futures/AfterHoursSession/EquityIndices/FuturesDomestic/",
+            }
+            is_night = contract_code == "TXFPM1"
+            sym_candidates = [f"{day_code}-M"] if is_night else [f"{day_code}-F", day_code]
+            ticks: list[Any] = []
+            for sym in sym_candidates:
+                try:
+                    resp = requests.post(
+                        "https://mis.taifex.com.tw/futures/api/getChartData1M",
+                        json={"SymbolID": sym},
+                        headers=headers,
+                        timeout=6.0,
+                    )
+                    if resp.ok:
+                        data = resp.json()
+                        t = (data.get("RtData") or {}).get("Ticks") or []
+                        if isinstance(t, list) and len(t) > 0:
+                            ticks = t
+                            break
+                except Exception:
+                    continue
+
+            if not ticks and is_night:
+                try:
+                    ql_resp = requests.post(
+                        "https://mis.taifex.com.tw/futures/api/getQuoteList",
+                        json={
+                            "MarketType": "1",
+                            "SymbolType": "F",
+                            "KindID": "1",
+                            "CID": "TXF",
+                            "ExpireMonth": "",
+                            "RowSize": "全部",
+                            "PageNo": "",
+                            "SortColumn": "",
+                            "AscDesc": "A",
+                        },
+                        headers=headers,
+                        timeout=6.0,
+                    )
+                    if ql_resp.ok:
+                        ql = (ql_resp.json().get("RtData") or {}).get("QuoteList") or []
+                        for item in ql:
+                            sid = str(item.get("SymbolID") or "")
+                            if sid.startswith("TXF") and sid.endswith("-M"):
+                                r2 = requests.post(
+                                    "https://mis.taifex.com.tw/futures/api/getChartData1M",
+                                    json={"SymbolID": sid},
+                                    headers=headers,
+                                    timeout=6.0,
+                                )
+                                if r2.ok:
+                                    t2 = (r2.json().get("RtData") or {}).get("Ticks") or []
+                                    if isinstance(t2, list) and len(t2) > 0:
+                                        ticks = t2
+                                        break
+                except Exception:
+                    pass
+
+            if ticks:
+                today_iso = datetime.now(TAIPEI_TZ).date().isoformat()
+                parsed: dict[str, dict[str, Any]] = {}
+                for row in ticks:
+                    if not isinstance(row, list) or len(row) < 5:
+                        continue
+                    t_str = str(row[0] or "").strip()
+                    if len(t_str) < 4 or not t_str[:4].isdigit():
+                        continue
+                    hm = f"{t_str[:2]}:{t_str[2:4]}"
+                    if not self._is_valid_session_hm(contract_code, hm):
+                        continue
+                    try:
+                        close_p = float(row[4])
+                    except Exception:
+                        continue
+                    if close_p <= 0:
+                        continue
+                    close_p = self._normalize_txf_price(contract_code, close_p)
+                    parsed[hm] = {"time": hm, "price": close_p, "volume_lots": 0, "pv": 0.0}
+                if parsed:
+                    with self._yk_lock:
+                        self._reset_daily_state_if_needed(today_iso)
+                        existing = self._yk_ticks.setdefault(contract_code, {})
+                        for hm, b in parsed.items():
+                            existing.setdefault(hm, b)
+        except Exception as exc:
+            logger.debug("TAIFEX 1m backfill (%s) failed: %s", contract_code, exc)
+        finally:
+            done_ev.set()
+
+    def _ensure_txf_history_backfill(self, contract_code: str) -> None:
+        now_tw = datetime.now(TAIPEI_TZ)
+        day_code = self._compute_day_txf_code(now_tw)
+        session_date = (
+            (now_tw.date() - timedelta(days=1)).isoformat()
+            if (contract_code == "TXFPM1" and now_tw.hour < 6)
+            else now_tw.date().isoformat()
+        )
+        key = f"{contract_code}:{session_date}"
+        ev: Optional[threading.Event] = None
+        started_now = False
+        with self._txf_backfill_lock:
+            if key not in self._txf_backfill_started:
+                self._txf_backfill_started.add(key)
+                ev = threading.Event()
+                self._txf_backfill_events[key] = ev
+                started_now = True
+        if started_now and ev is not None:
+            t = threading.Thread(
+                target=self._backfill_txf_1m_from_taifex,
+                args=(contract_code, day_code, ev),
+                daemon=True,
+                name=f"txf-1m-backfill-{contract_code}",
+            )
+            t.start()
+            ev.wait(timeout=2.5)
+
     def get_taifex_txf_quote(self) -> Optional[dict[str, Any]]:
         """Read-only in-memory TXF quote + sparkline from Yuanta TAIFEX stream."""
         contract_code, session_label, is_live_session = self.get_active_txf_contract()
         if not self._ensure_subscribed(contract_code, "TAIFEX"):
             return None
+        self._ensure_txf_history_backfill(contract_code)
 
         with self._yk_lock:
             q = dict(self._yk_quotes.get(contract_code) or {})
@@ -914,27 +1199,38 @@ class YuantaSparkStockProvider(PublicFreeStockProvider):
         change = round(price_f - prev_close, 2) if prev_close else 0.0
         change_pct = round(change / prev_close * 100, 2) if prev_close else 0.0
 
+        valid_hms = [hm for hm in ticks.keys() if self._is_valid_session_hm(contract_code, hm)]
         if contract_code == "TXFPM1":
-            ordered_keys = sorted(ticks.keys(), key=lambda hm: (0 if hm >= "15:00" else 1, hm))
+            ordered_keys = sorted(valid_hms, key=lambda hm: (0 if hm >= "15:00" else 1, hm))
         else:
-            ordered_keys = sorted(ticks.keys())
+            ordered_keys = sorted(valid_hms)
         ordered_ticks = [dict(ticks[k]) for k in ordered_keys]
-        series_raw = [float(b["price"]) for b in ordered_ticks if b.get("price")]
-        # Normalize TAIFEX tick DealPrice if SDK tick stream reports 1/10th scale (e.g. 3878.1 vs 38781.0)
-        series: list[float] = []
-        for val in series_raw:
-            if price_f > 10000 and 0 < val < price_f * 0.25:
-                series.append(round(val * 10.0, 2))
-            else:
-                series.append(round(val, 2))
-        if not series and price_f > 0:
-            series = [round(prev_close, 2), round(price_f, 2)] if prev_close > 0 else [round(price_f, 2)]
-        elif len(series) == 1 and price_f > 0:
-            series = [round(prev_close, 2), round(series[0], 2)] if prev_close > 0 else series
 
-        if len(series) > 40:
-            step = (len(series) - 1) / 39.0
-            sparkline = [round(series[int(round(i * step))], 2) for i in range(40)]
+        series: list[float] = []
+        for b in ordered_ticks:
+            raw_p = b.get("price")
+            if raw_p is None:
+                continue
+            val = self._normalize_txf_price(contract_code, float(raw_p))
+            if val <= 0:
+                continue
+            if prev_close > 0 and abs(val - prev_close) / prev_close > 0.12:
+                continue
+            series.append(val)
+
+        cur_p = self._normalize_txf_price(contract_code, price_f)
+        if cur_p > 0:
+            if not series:
+                series = [round(prev_close, 2), cur_p] if prev_close > 0 else [cur_p]
+            elif series[-1] != cur_p:
+                series.append(cur_p)
+
+        max_pts = 100
+        if len(series) > max_pts:
+            step = (len(series) - 1) / float(max_pts - 1)
+            sparkline = [round(series[int(round(i * step))], 2) for i in range(max_pts)]
+            if cur_p > 0:
+                sparkline[-1] = cur_p
         else:
             sparkline = [round(v, 2) for v in series]
 

@@ -38,10 +38,12 @@ function getDirectionalStyle(change: number | null | undefined) {
 
 function MiniSparkline({
   points,
+  prevClose,
   stroke,
   gradStart,
 }: {
   points: number[];
+  prevClose?: number | null;
   stroke: string;
   gradStart: string;
 }) {
@@ -50,7 +52,8 @@ function MiniSparkline({
   const height = 40;
   const padY = 3;
 
-  if (!points || points.length < 2) {
+  const validPoints = (points || []).filter((v) => Number.isFinite(v) && v > 0);
+  if (validPoints.length < 2) {
     return (
       <div className="w-[104px] h-[40px] flex items-center justify-center text-[10px] text-slate-600">
         —
@@ -58,15 +61,24 @@ function MiniSparkline({
     );
   }
 
-  const min = Math.min(...points);
-  const max = Math.max(...points);
+  const refVal = prevClose && Number.isFinite(prevClose) && prevClose > 0 ? prevClose : null;
+  const rawMin = refVal !== null ? Math.min(refVal, ...validPoints) : Math.min(...validPoints);
+  const rawMax = refVal !== null ? Math.max(refVal, ...validPoints) : Math.max(...validPoints);
+  const rawSpan = rawMax - rawMin || 1;
+  const min = rawMin - rawSpan * 0.05;
+  const max = rawMax + rawSpan * 0.05;
   const span = max - min || 1;
 
-  const coords = points.map((val, idx) => {
-    const x = (idx / (points.length - 1)) * width;
+  const coords = validPoints.map((val, idx) => {
+    const x = (idx / (validPoints.length - 1)) * width;
     const y = padY + (1 - (val - min) / span) * (height - padY * 2);
     return { x, y };
   });
+
+  const refY =
+    refVal !== null
+      ? padY + (1 - (refVal - min) / span) * (height - padY * 2)
+      : null;
 
   const linePath = coords
     .map((p, i) => `${i === 0 ? "M" : "L"}${p.x.toFixed(1)},${p.y.toFixed(1)}`)
@@ -89,6 +101,17 @@ function MiniSparkline({
         </linearGradient>
       </defs>
       <path d={areaPath} fill={`url(#${gradId})`} />
+      {refY !== null && (
+        <line
+          x1={0}
+          y1={refY.toFixed(1)}
+          x2={width}
+          y2={refY.toFixed(1)}
+          stroke="rgba(148,163,184,0.38)"
+          strokeDasharray="2 2"
+          strokeWidth="1"
+        />
+      )}
       <path
         d={linePath}
         fill="none"
@@ -169,6 +192,7 @@ function IndexMiniCard({
 
       <MiniSparkline
         points={card?.sparkline ?? []}
+        prevClose={card?.prev_close}
         stroke={style.stroke}
         gradStart={style.gradStart}
       />
