@@ -4,6 +4,7 @@ import type {
   MarketKlineResponse,
   MarketOverviewResponse,
   MarketSectorsResponse,
+  MarketTxfLiveResponse,
 } from "@/types/market";
 
 const API_BASE_URL =
@@ -46,6 +47,10 @@ async function fetchMarketJson<T>(
 
 export async function getMarketOverview(): Promise<MarketOverviewResponse> {
   return fetchMarketJson<MarketOverviewResponse>("/api/market/overview");
+}
+
+export async function getMarketTxfLive(): Promise<MarketTxfLiveResponse> {
+  return fetchMarketJson<MarketTxfLiveResponse>("/api/market/txf-live", 5000);
 }
 
 export async function getMarketIntraday(): Promise<MarketIntradayResponse> {

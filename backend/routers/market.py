@@ -25,6 +25,7 @@ from backend.services.market_service import (
     get_market_kline,
     get_market_overview,
     get_market_sectors,
+    get_market_txf_live,
     push_market_quote,
 )
 
@@ -71,6 +72,11 @@ def _verify_push_token(
 @router.get("/overview", response_model=MarketOverviewResponse)
 def market_overview() -> dict:
     return get_market_overview()
+
+
+@router.get("/txf-live")
+def market_txf_live() -> dict:
+    return get_market_txf_live()
 
 
 @router.get("/intraday", response_model=MarketIntradayResponse)

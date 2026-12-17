@@ -133,8 +133,26 @@ function IndexMiniCard({
       className={`w-full sm:w-[315px] rounded-xl border border-white/[0.06] ${style.cardBg} px-4 py-3 flex items-center justify-between gap-3`}
     >
       <div className="min-w-0">
-        <div className="text-[12px] font-medium text-slate-300 mb-1 truncate">
-          {card?.name || fallbackName}
+        <div className="flex items-center gap-1.5 mb-1">
+          <span className="text-[12px] font-medium text-slate-300 truncate">
+            {card?.name || fallbackName}
+          </span>
+          {card?.session_label && (
+            <span
+              className={`shrink-0 inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium border ${
+                card.session_label.includes("即時")
+                  ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/30"
+                  : "bg-slate-500/15 text-slate-300 border-slate-500/30"
+              }`}
+              title={card.contract_code ? `合約: ${card.contract_code}` : undefined}
+            >
+              {card.session_label.includes("即時") && (
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+              )}
+              {card.session_label}
+              {card.contract_code ? ` ${card.contract_code}` : ""}
+            </span>
+          )}
         </div>
         <div className="flex items-baseline gap-2 flex-wrap tabular-nums">
           <span className={`text-[21px] font-bold leading-none tracking-tight ${style.text}`}>

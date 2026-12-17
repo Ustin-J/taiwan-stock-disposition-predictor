@@ -14,6 +14,8 @@ class IndexOverviewCard(BaseModel):
     change_pct: float
     prev_close: float
     sparkline: list[float] = Field(default_factory=list)
+    session_label: Optional[str] = None
+    contract_code: Optional[str] = None
 
 
 class MarketOverviewResponse(BaseModel):

@@ -8,6 +8,9 @@ venv/
 
 # SQLite databases
 *.db
+*.db-shm
+*.db-wal
+*.db.bak-*
 *.sqlite
 *.sqlite3
 backend/data/*.db
@@ -17,13 +20,18 @@ node_modules/
 frontend/node_modules/
 frontend/.next/
 frontend/out/
+frontend/tsconfig.tsbuildinfo
 npm-debug.log*
 
 # Environment & IDE
 .env
+.env.*
+!.env.example
 .env.local
 backend/.env
 *.pfx
 *.p12
+*.cer
+*.key
 .DS_Store
 Thumbs.db

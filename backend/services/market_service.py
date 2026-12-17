@@ -33,14 +33,84 @@ TWSE_TWTB4U_URL = "https://www.twse.com.tw/exchangeReport/TWTB4U"
 _SYNC_LOCK = threading.Lock()
 
 
+def _get_yuanta_txf_if_active() -> dict[str, Any] | None:
+    try:
+        from backend.services.stock_providers import get_stock_provider
+
+        prov = get_stock_provider()
+        if getattr(prov, "provider_name", None) == "yuanta" and hasattr(prov, "get_taifex_txf_quote"):
+            return prov.get_taifex_txf_quote()
+    except Exception:
+        return None
+    return None
+
+
 def get_market_overview() -> dict[str, Any]:
-    return get_market_provider().get_overview()
+    raw = dict(get_market_provider().get_overview())
+    ytxf = _get_yuanta_txf_if_active()
+    if ytxf:
+        raw["provider"] = "yuanta"
+        raw["last_updated"] = ytxf["last_updated"]
+        raw["txf"] = {
+            "name": "台指近月",
+            "price": ytxf["price"],
+            "change": ytxf["change"],
+            "change_pct": ytxf["change_pct"],
+            "prev_close": ytxf["prev_close"],
+            "sparkline": ytxf["sparkline"],
+            "session_label": ytxf["session_label"],
+            "contract_code": ytxf["contract_code"],
+        }
+    return raw
+
+
+def get_market_txf_live() -> dict[str, Any]:
+    ytxf = _get_yuanta_txf_if_active()
+    if ytxf:
+        return {
+            "provider": "yuanta",
+            "last_updated": ytxf["last_updated"],
+            "txf": {
+                "name": "台指近月",
+                "price": ytxf["price"],
+                "change": ytxf["change"],
+                "change_pct": ytxf["change_pct"],
+                "prev_close": ytxf["prev_close"],
+                "sparkline": ytxf["sparkline"],
+                "session_label": ytxf["session_label"],
+                "contract_code": ytxf["contract_code"],
+            },
+        }
+    ov = get_market_provider().get_overview()
+    return {
+        "provider": ov.get("provider", "public"),
+        "last_updated": ov.get("last_updated"),
+        "txf": ov.get("txf"),
+    }
 
 
 def get_market_intraday() -> dict[str, Any]:
     raw = dict(get_market_provider().get_intraday())
     raw.pop("_mis_price", None)
     raw.pop("_txf_quote", None)
+    ytxf = _get_yuanta_txf_if_active()
+    if ytxf and ytxf.get("contract_code") != "TXFPM1" and ytxf.get("points"):
+        tick_map = {p["time"]: p["price"] for p in ytxf["points"] if p.get("time") and p.get("price")}
+        if tick_map and isinstance(raw.get("points"), list):
+            updated_pts = []
+            last_p = None
+            for pt in raw["points"]:
+                pt_copy = dict(pt)
+                t = pt_copy.get("time")
+                if t in tick_map:
+                    last_p = tick_map[t]
+                    pt_copy["txf"] = last_p
+                elif last_p is not None and pt_copy.get("txf") is None:
+                    pt_copy["txf"] = last_p
+                updated_pts.append(pt_copy)
+            raw["points"] = updated_pts
+            if ytxf.get("prev_close"):
+                raw["txf_prev_close"] = ytxf["prev_close"]
     return raw
 
 

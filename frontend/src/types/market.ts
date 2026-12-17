@@ -5,6 +5,14 @@ export interface IndexOverviewCard {
   change_pct: number;
   prev_close: number;
   sparkline: number[];
+  session_label?: string | null;
+  contract_code?: string | null;
+}
+
+export interface MarketTxfLiveResponse {
+  provider: string;
+  last_updated: string;
+  txf: IndexOverviewCard | null;
 }
 
 export interface MarketOverviewResponse {

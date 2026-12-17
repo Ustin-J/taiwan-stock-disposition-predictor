@@ -7,7 +7,7 @@ import { MarketKlineTab } from "@/components/market/MarketKlineTab";
 import { MarketOverviewHeader } from "@/components/market/MarketOverviewHeader";
 import { MarketSectorsTab } from "@/components/market/MarketSectorsTab";
 import type { DataSourceMode } from "@/lib/api";
-import { getMarketOverview } from "@/lib/marketApi";
+import { getMarketOverview, getMarketTxfLive } from "@/lib/marketApi";
 import type { MarketOverviewResponse } from "@/types/market";
 
 interface MarketTabProps {
@@ -54,6 +54,35 @@ export function MarketTab({ onDataSourceChange }: MarketTabProps) {
     }, 15000);
     return () => clearInterval(timer);
   }, [fetchOverview]);
+
+  useEffect(() => {
+    if (overview?.provider !== "yuanta") return;
+    let inFlight = false;
+    const timer = setInterval(async () => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      if (inFlight) return;
+      inFlight = true;
+      try {
+        const live = await getMarketTxfLive();
+        if (live?.txf) {
+          setOverview((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  last_updated: live.last_updated || prev.last_updated,
+                  txf: live.txf ?? prev.txf,
+                }
+              : prev
+          );
+        }
+      } catch {
+        // silent background poll
+      } finally {
+        inFlight = false;
+      }
+    }, 1500);
+    return () => clearInterval(timer);
+  }, [overview?.provider]);
 
   return (
     <div className="space-y-4">
