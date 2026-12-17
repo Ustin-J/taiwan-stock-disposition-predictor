@@ -121,14 +121,82 @@ class PublicFreeStockProvider(BaseStockQuoteProvider):
 
     _MIS_TTL_SEC = 3.0
     _YAHOO_1M_TTL_SEC = 15.0
+    _MIS_INDEX_URL = "https://mis.twse.com.tw/stock/index.jsp"
+    _MIS_REFERER = "https://mis.twse.com.tw/stock/fibest.jsp?lang=zh_tw"
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._session = requests.Session()
-        self._session.headers.update(DEFAULT_HEADERS)
+        self._session.headers.update(
+            {
+                **DEFAULT_HEADERS,
+                "Referer": self._MIS_REFERER,
+            }
+        )
+        self._mis_warmed = False
         self._mis_cache: dict[str, tuple[float, dict[str, Any]]] = {}
         self._yahoo_1m_cache: dict[str, tuple[float, dict[str, Any]]] = {}
         self._last_valid_snapshot: dict[str, dict[str, Any]] = {}
+        self._live_ticks_date: Optional[str] = None
+        self._intraday_live_ticks: dict[str, list[dict[str, Any]]] = {}
+        self._live_last_cum_vol: dict[str, int] = {}
+
+    def _ensure_mis_cookie(self, force: bool = False) -> None:
+        if self._mis_warmed and not force:
+            return
+        try:
+            self._session.get(self._MIS_INDEX_URL, timeout=4.0, verify=False)
+            self._mis_warmed = True
+        except Exception as exc:
+            logger.debug("MIS cookie warmup failed: %s", exc)
+
+    def record_live_tick(
+        self,
+        stock_id: str,
+        price: Optional[float],
+        cum_volume: Optional[int],
+        data_date: Optional[str] = None,
+        now_tw: Optional[datetime] = None,
+    ) -> None:
+        """Record a real MIS intraday minute tick into the in-memory trajectory buffer."""
+        if price is None or float(price) <= 0:
+            return
+        dt_now = (now_tw or datetime.now(TAIPEI_TZ)).astimezone(TAIPEI_TZ)
+        if dt_now.weekday() >= 5 or not (time(9, 0) <= dt_now.time() <= time(13, 35)):
+            return
+        date_str = data_date or dt_now.date().isoformat()
+        if date_str != dt_now.date().isoformat():
+            return
+        hm = min(dt_now.strftime("%H:%M"), "13:30")
+        if hm < "09:00":
+            return
+        sid = stock_id.strip()
+        p_val = round(float(price), 2)
+        c_vol = max(0, int(cum_volume)) if cum_volume is not None else 0
+
+        with self._lock:
+            if self._live_ticks_date != date_str:
+                self._intraday_live_ticks.clear()
+                self._live_last_cum_vol.clear()
+                self._live_ticks_date = date_str
+            prev_cum = self._live_last_cum_vol.get(sid)
+            delta_vol = max(0, c_vol - prev_cum) if (prev_cum is not None and c_vol > 0) else 0
+            if c_vol > 0:
+                self._live_last_cum_vol[sid] = max(prev_cum or 0, c_vol)
+            ticks = self._intraday_live_ticks.setdefault(sid, [])
+            if ticks and ticks[-1]["time"] == hm:
+                ticks[-1]["price"] = p_val
+                ticks[-1]["volume_lots"] = int(ticks[-1]["volume_lots"]) + delta_vol
+                ticks[-1]["cum_volume"] = c_vol
+            else:
+                ticks.append(
+                    {
+                        "time": hm,
+                        "price": p_val,
+                        "volume_lots": delta_vol,
+                        "cum_volume": c_vol,
+                    }
+                )
 
     @property
     def provider_name(self) -> str:
@@ -156,37 +224,43 @@ class PublicFreeStockProvider(BaseStockQuoteProvider):
         # Query both in one MIS call so we resolve TWSE vs TPEx (including 91xxxx TDRs) in 1 RTT
         ex_ch = "|".join(channels)
         chosen: Optional[dict[str, Any]] = None
-        try:
-            resp = self._session.get(
-                TWSE_MIS_URL,
-                params={"ex_ch": ex_ch, "json": "1", "delay": "0"},
-                timeout=6.0,
-                verify=False,
-            )
-            payload = resp.json()
-            msg_arr = payload.get("msgArray") if isinstance(payload, dict) else None
-            if isinstance(msg_arr, list):
-                # Prefer preferred channel if it has valid price/name
-                by_ex: dict[str, dict[str, Any]] = {}
-                for row in msg_arr:
-                    if not isinstance(row, dict):
-                        continue
-                    ex = str(row.get("ex") or "").lower()
-                    if row.get("c") == sid or str(row.get("ch") or "").startswith(f"{sid}."):
-                        by_ex[ex] = row
-                pref_order = ["otc", "tse"] if norm_mkt == "TPEX" else ["tse", "otc"]
-                for ex_key in pref_order:
-                    cand = by_ex.get(ex_key)
-                    if cand and (
-                        parse_number(cand.get("y")) is not None
-                        or parse_number(cand.get("z")) is not None
-                        or parse_number(cand.get("o")) is not None
-                        or cand.get("n")
-                    ):
-                        chosen = cand
+        for attempt in range(2):
+            self._ensure_mis_cookie(force=(attempt > 0))
+            try:
+                resp = self._session.get(
+                    TWSE_MIS_URL,
+                    params={"ex_ch": ex_ch, "json": "1", "delay": "0"},
+                    timeout=4.5,
+                    verify=False,
+                )
+                payload = resp.json()
+                msg_arr = payload.get("msgArray") if isinstance(payload, dict) else None
+                if isinstance(msg_arr, list) and msg_arr:
+                    by_ex: dict[str, dict[str, Any]] = {}
+                    for row in msg_arr:
+                        if not isinstance(row, dict):
+                            continue
+                        ex = str(row.get("ex") or "").lower()
+                        if row.get("c") == sid or str(row.get("ch") or "").startswith(f"{sid}."):
+                            by_ex[ex] = row
+                    pref_order = ["otc", "tse"] if norm_mkt == "TPEX" else ["tse", "otc"]
+                    for ex_key in pref_order:
+                        cand = by_ex.get(ex_key)
+                        if cand and (
+                            parse_number(cand.get("y")) is not None
+                            or parse_number(cand.get("z")) is not None
+                            or parse_number(cand.get("o")) is not None
+                            or cand.get("b")
+                            or cand.get("a")
+                            or cand.get("n")
+                        ):
+                            chosen = cand
+                            break
+                    if chosen is not None:
                         break
-        except Exception as exc:
-            logger.debug("TWSE MIS fetch failed for %s: %s", sid, exc)
+            except Exception as exc:
+                logger.debug("TWSE MIS fetch failed for %s (attempt %d): %s", sid, attempt + 1, exc)
+                self._mis_warmed = False
 
         if chosen is not None:
             with self._lock:
@@ -235,11 +309,25 @@ class PublicFreeStockProvider(BaseStockQuoteProvider):
         bids = _parse_orderbook_side(raw.get("b"), raw.get("g"))
         asks = _parse_orderbook_side(raw.get("a"), raw.get("f"))
 
-        # If z is '-' (pre-open or no match yet), keep price as None or fallback cleanly
+        # When z == '-' during disposition matching gaps, preserve orderbook & v and fallback cleanly:
+        # last valid MIS trade price -> mid(bid1, ask1) -> bid1 -> ask1 -> prev_close
         effective_price = z_price
         if effective_price is None or effective_price <= 0:
-            if bids and asks:
+            with self._lock:
+                prev_snap = self._last_valid_snapshot.get(stock_id)
+            prev_last_trade = (
+                prev_snap.get("last_trade_price")
+                if prev_snap and prev_snap.get("data_date") == _parse_mis_date(raw.get("d"))
+                else None
+            )
+            if prev_last_trade is not None and prev_last_trade > 0:
+                effective_price = prev_last_trade
+            elif bids and asks:
                 effective_price = round((bids[0]["price"] + asks[0]["price"]) / 2.0, 2)
+            elif bids:
+                effective_price = bids[0]["price"]
+            elif asks:
+                effective_price = asks[0]["price"]
             elif y_price is not None and y_price > 0:
                 effective_price = y_price
 
@@ -360,13 +448,15 @@ class PublicFreeStockProvider(BaseStockQuoteProvider):
                         }
                     )
 
-                # Forward-fill missing minutes (e.g., limit-locked tails or disposition matching gaps)
+                # Forward-fill missing internal minutes only:
+                # - Post-market (>= 13:30 or past day): fill up to 13:30
+                # - Intraday (09:00 ~ 13:29): fill ONLY up to Yahoo's last real bar (never draw 20m fake flat tail to now)
                 if points and latest_dt is not None:
                     now_tw = datetime.now(TAIPEI_TZ)
                     if latest_dt < now_tw.date() or now_tw.time() >= time(13, 30):
                         end_hm = "13:30"
                     else:
-                        end_hm = now_tw.strftime("%H:%M")
+                        end_hm = points[-1]["time"]
 
                     by_hm: dict[str, dict[str, Any]] = {pt["time"]: pt for pt in points}
                     filled_points: list[dict[str, Any]] = []
@@ -442,6 +532,33 @@ class PublicFreeStockProvider(BaseStockQuoteProvider):
                 if not snap["asks"] and saved.get("asks"):
                     snap["asks"] = list(saved["asks"])
 
+        # Fallback to background 15s monitor cache if MIS missed this single stock
+        got_live_non_yahoo = bool(mis_raw and snap["price"] is not None)
+        if snap["price"] is None or not (snap["volume_lots"] and snap["volume_lots"] > 0):
+            try:
+                from backend.crawler.realtime import get_cached_realtime_quote
+
+                rt_cached = get_cached_realtime_quote(sid)
+                if rt_cached:
+                    if rt_cached.get("source") != "yahoo" and rt_cached.get("price"):
+                        got_live_non_yahoo = True
+                    if snap["price"] is None and rt_cached.get("price"):
+                        snap["price"] = float(rt_cached["price"])
+                    if (snap["volume_lots"] is None or snap["volume_lots"] == 0) and rt_cached.get("volume_lots"):
+                        snap["volume_lots"] = int(rt_cached["volume_lots"])
+                    if snap["prev_close"] is None and rt_cached.get("prev_close"):
+                        snap["prev_close"] = float(rt_cached["prev_close"])
+                    if snap["open"] is None and rt_cached.get("open"):
+                        snap["open"] = float(rt_cached["open"])
+                    if snap["high"] is None and rt_cached.get("high"):
+                        snap["high"] = float(rt_cached["high"])
+                    if snap["low"] is None and rt_cached.get("low"):
+                        snap["low"] = float(rt_cached["low"])
+                    if snap["data_date"] is None and rt_cached.get("quote_date"):
+                        snap["data_date"] = rt_cached["quote_date"]
+            except Exception:
+                pass
+
         resolved_hint = snap.get("market") or market_hint
         y1m = self._fetch_yahoo_1m(sid, market_hint=resolved_hint)
 
@@ -452,6 +569,57 @@ class PublicFreeStockProvider(BaseStockQuoteProvider):
         low_p = snap["low"] if snap["low"] is not None else y1m.get("low")
         vol_lots = snap["volume_lots"] if snap["volume_lots"] is not None else y1m.get("volume_lots")
         data_date = snap["data_date"] or y1m.get("data_date") or datetime.now(TAIPEI_TZ).date().isoformat()
+
+        # Record real MIS/non-Yahoo tick into live trajectory buffer (never Yahoo 20m delayed ticks)
+        now_tw = datetime.now(TAIPEI_TZ)
+        if got_live_non_yahoo and snap["price"] is not None and snap["data_date"] == now_tw.date().isoformat():
+            self.record_live_tick(sid, snap["price"], snap["volume_lots"], data_date=data_date, now_tw=now_tw)
+
+        # Merge Yahoo 1m history with live MIS ticks newer than Yahoo's last point
+        yahoo_points: list[dict[str, Any]] = list(y1m.get("points") or [])
+        with self._lock:
+            live_ticks = (
+                list(self._intraday_live_ticks.get(sid, []))
+                if self._live_ticks_date == data_date
+                else []
+            )
+        if live_ticks and data_date == now_tw.date().isoformat():
+            last_y_hm = yahoo_points[-1]["time"] if yahoo_points else ""
+            merged_by_hm: dict[str, dict[str, Any]] = {pt["time"]: dict(pt) for pt in yahoo_points}
+            for tk in live_ticks:
+                if tk["time"] > last_y_hm:
+                    merged_by_hm[tk["time"]] = {
+                        "time": tk["time"],
+                        "price": tk["price"],
+                        "avg_price": tk["price"],
+                        "volume_lots": tk["volume_lots"],
+                    }
+            merged_points = [merged_by_hm[hm] for hm in sorted(merged_by_hm.keys())]
+            cum_pv = 0.0
+            cum_v = 0
+            for pt in merged_points:
+                p_v = float(pt["price"] or 0.0)
+                v_l = int(pt["volume_lots"] or 0)
+                cum_pv += p_v * v_l
+                cum_v += v_l
+                pt["avg_price"] = round(cum_pv / cum_v, 2) if cum_v > 0 else round(p_v, 2)
+            points = merged_points
+        else:
+            points = yahoo_points
+
+        last_point_time = points[-1]["time"] if points else None
+        is_delayed = False
+        if is_tw_market_open(now_tw):
+            if not last_point_time:
+                is_delayed = True
+            else:
+                try:
+                    lp_h, lp_m = map(int, last_point_time.split(":"))
+                    lp_dt = now_tw.replace(hour=lp_h, minute=lp_m, second=0, microsecond=0)
+                    if (now_tw - lp_dt).total_seconds() > 300:
+                        is_delayed = True
+                except Exception:
+                    pass
 
         limit_up = snap["limit_up"]
         limit_down = snap["limit_down"]
@@ -470,6 +638,8 @@ class PublicFreeStockProvider(BaseStockQuoteProvider):
             "is_market_open": is_tw_market_open(),
             "provider": self.provider_name,
             "last_updated": _now_iso(),
+            "last_point_time": last_point_time,
+            "is_delayed": is_delayed,
             "price": price,
             "open": open_p,
             "high": high_p,
@@ -480,7 +650,7 @@ class PublicFreeStockProvider(BaseStockQuoteProvider):
             "limit_up": limit_up,
             "limit_down": limit_down,
             "trade_time": snap["trade_time"],
-            "points": y1m.get("points") or [],
+            "points": points,
             "bids": snap["bids"],
             "asks": snap["asks"],
         }

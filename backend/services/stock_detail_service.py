@@ -333,6 +333,8 @@ def get_stock_intraday_payload(db: Session, stock_id: str) -> dict[str, Any]:
         "is_market_open": bool(quote.get("is_market_open")),
         "provider": quote.get("provider") or provider.provider_name,
         "last_updated": quote.get("last_updated") or datetime.now(TAIPEI_TZ).isoformat(timespec="seconds"),
+        "last_point_time": quote.get("last_point_time"),
+        "is_delayed": bool(quote.get("is_delayed")),
         "price": price,
         "change": change,
         "change_pct": change_pct,

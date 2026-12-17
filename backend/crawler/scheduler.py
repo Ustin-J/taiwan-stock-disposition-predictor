@@ -308,7 +308,7 @@ def run_intraday_disposition_and_prediction_monitor() -> None:
                     "base_close_price": float(d.base_close_price or 0.0),
                 }
 
-            att_cutoff = today_tw - timedelta(days=45)
+            att_cutoff = today_tw - timedelta(days=14)
             for sid, mkt in session.execute(
                 select(AttentionHistory.stock_id, AttentionHistory.market)
                 .where(AttentionHistory.announce_date >= att_cutoff)
@@ -350,6 +350,28 @@ def run_intraday_disposition_and_prediction_monitor() -> None:
             realtime_overrides = {
                 q["stock_id"]: q for q in quotes if q.get("stock_id")
             }
+            if realtime_overrides:
+                try:
+                    from backend.services.stock_providers import get_stock_provider
+
+                    stk_prov = get_stock_provider()
+                    if hasattr(stk_prov, "record_live_tick"):
+                        today_iso = today_tw.isoformat()
+                        for sid, rt_q in realtime_overrides.items():
+                            if (
+                                rt_q.get("quote_date") == today_iso
+                                and rt_q.get("price")
+                                and rt_q.get("source") != "yahoo"
+                            ):
+                                stk_prov.record_live_tick(
+                                    sid,
+                                    rt_q.get("price"),
+                                    rt_q.get("volume_lots"),
+                                    data_date=today_iso,
+                                    now_tw=now_tw,
+                                )
+                except Exception:
+                    pass
 
         # Step 3: Short DB write for volume spike alerts & alert evaluation
         class _QuoteView:

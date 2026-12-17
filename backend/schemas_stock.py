@@ -56,6 +56,8 @@ class StockIntradayResponse(BaseModel):
     is_tdr: bool = False
     data_date: str
     is_market_open: bool
+    last_point_time: Optional[str] = None
+    is_delayed: bool = False
     provider: str
     last_updated: str
     price: Optional[float] = None

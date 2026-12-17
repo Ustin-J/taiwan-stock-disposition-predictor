@@ -367,6 +367,11 @@ export function StockIntradayTab({
                 {data.data_date} {data.is_market_open ? "· 盤中即時" : "· 已收盤"}
               </span>
             )}
+            {data?.is_market_open && data?.is_delayed && data?.last_point_time && (
+              <span className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-[10px] font-mono text-amber-300">
+                分時延遲至 {data.last_point_time}（免費源）
+              </span>
+            )}
           </div>
 
           <div className="flex items-center gap-3">

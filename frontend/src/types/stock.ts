@@ -33,6 +33,8 @@ export interface StockIntradayResponse {
   provider: string;
   data_date: string;
   is_market_open: boolean;
+  last_point_time?: string | null;
+  is_delayed?: boolean;
   current_price: number;
   prev_close: number;
   change: number;

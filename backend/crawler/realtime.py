@@ -40,6 +40,21 @@ def invalidate_realtime_cache() -> None:
         _RT_CACHE.clear()
 
 
+def get_cached_realtime_quote(stock_id: str) -> Optional[dict[str, Any]]:
+    """Return latest in-memory quote from 15s background monitor without triggering HTTP."""
+    sid = stock_id.strip()
+    today_iso = datetime.now(TAIPEI_TZ).date().isoformat()
+    with _CACHE_LOCK:
+        cached = _RT_CACHE.get(sid)
+        if cached and cached[1].get("quote_date") == today_iso:
+            return dict(cached[1])
+        if _LAST_VALID_DATE and _LAST_VALID_DATE.isoformat() == today_iso:
+            saved = _LAST_VALID_INTRADAY.get(sid)
+            if saved:
+                return {"stock_id": sid, "quote_date": today_iso, **saved}
+    return None
+
+
 def is_tw_market_open(now: Optional[datetime] = None) -> bool:
     """Return True if current Taipei time is within TWSE/TPEx regular trading hours."""
     current = (now or datetime.now(TAIPEI_TZ)).astimezone(TAIPEI_TZ)
