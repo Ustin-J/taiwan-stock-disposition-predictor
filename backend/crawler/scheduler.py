@@ -259,7 +259,7 @@ def _try_cleanup_disallowed_alerts(session: Session) -> None:
 
 
 def run_intraday_disposition_and_prediction_monitor() -> None:
-    """Poll active dispositions & predictions every 10s during Taiwan market hours (09:00-13:31)."""
+    """Poll active dispositions & predictions every 15s during Taiwan market hours (09:00-13:31)."""
     now_tw = datetime.now(TAIPEI_TZ)
     hhmm = now_tw.hour * 100 + now_tw.minute
     if now_tw.weekday() >= 5 or not (900 <= hhmm <= 1331):
@@ -272,7 +272,7 @@ def run_intraday_disposition_and_prediction_monitor() -> None:
         from sqlalchemy import select
 
         from backend.crawler.realtime import fetch_realtime_quotes
-        from backend.db.models import Alert, DailyQuote, DispositionHistory
+        from backend.db.models import Alert, AttentionHistory, DailyQuote, DispositionHistory
         from backend.engine.alerts_engine import compute_ma20_pullback, evaluate_all_alerts
         from backend.services.volume_spike_monitor import (
             is_prodigal_zone_hit,
@@ -280,6 +280,12 @@ def run_intraday_disposition_and_prediction_monitor() -> None:
         )
 
         today_tw = now_tw.date()
+
+        # Step 1: Short DB read to gather stock IDs, metadata, and recent quotes, then close immediately
+        disp_snapshots: dict[str, dict[str, Any]] = {}
+        pred_market_map: dict[str, str] = {}
+        quotes_by_stock: dict[str, list[dict[str, Any]]] = {}
+
         with SessionLocal() as session:
             active_disps = list(
                 session.scalars(
@@ -294,145 +300,180 @@ def run_intraday_disposition_and_prediction_monitor() -> None:
                     )
                 ).all()
             )
-            disp_by_id: dict[str, DispositionHistory] = {d.stock_id: d for d in active_disps}
-
-            realtime_overrides: dict[str, dict[str, Any]] = {}
-            if disp_by_id:
-                market_map = {sid: d.market for sid, d in disp_by_id.items()}
-                quotes = fetch_realtime_quotes(list(disp_by_id.keys()), market_map)
-                realtime_overrides = {
-                    q["stock_id"]: q for q in quotes if q.get("stock_id")
+            for d in active_disps:
+                disp_snapshots[d.stock_id] = {
+                    "stock_id": d.stock_id,
+                    "stock_name": d.stock_name,
+                    "market": d.market,
+                    "base_close_price": float(d.base_close_price or 0.0),
                 }
 
+            att_cutoff = today_tw - timedelta(days=45)
+            for sid, mkt in session.execute(
+                select(AttentionHistory.stock_id, AttentionHistory.market)
+                .where(AttentionHistory.announce_date >= att_cutoff)
+                .distinct()
+            ).all():
+                if sid and sid not in disp_snapshots:
+                    pred_market_map[sid] = mkt
+
+            if disp_snapshots:
                 quote_cutoff = today_tw - timedelta(days=45)
                 recent_quotes = list(
                     session.scalars(
                         select(DailyQuote)
                         .where(
-                            DailyQuote.stock_id.in_(list(disp_by_id.keys())),
+                            DailyQuote.stock_id.in_(list(disp_snapshots.keys())),
                             DailyQuote.trade_date >= quote_cutoff,
                         )
                         .order_by(DailyQuote.trade_date.asc())
                     ).all()
                 )
-                quotes_by_stock: dict[str, list[DailyQuote]] = {}
                 for dq in recent_quotes:
-                    quotes_by_stock.setdefault(dq.stock_id, []).append(dq)
-
-                spike_alerts_created = False
-                for stock_id, disp in disp_by_id.items():
-                    rt_q = realtime_overrides.get(stock_id)
-                    if rt_q is None or rt_q.get("quote_date") != today_tw.isoformat():
-                        continue
-                    current_price = float(rt_q.get("price") or 0.0)
-                    volume_lots = int(rt_q.get("volume_lots") or 0)
-                    if current_price <= 0 or volume_lots <= 0:
-                        continue
-
-                    daily_change_pct = float(
-                        rt_q.get("change_pct") if rt_q.get("change_pct") is not None else 0.0
-                    )
-                    base_price = float(disp.base_close_price or 0.0)
-                    cum_ret = (
-                        round(((current_price - base_price) / base_price) * 100.0, 2)
-                        if base_price > 0
-                        else 0.0
-                    )
-                    limit_down_raw = rt_q.get("limit_down_price")
-                    limit_down_price = (
-                        float(limit_down_raw) if limit_down_raw is not None else None
+                    quotes_by_stock.setdefault(dq.stock_id, []).append(
+                        {
+                            "trade_date": dq.trade_date,
+                            "close": dq.close,
+                            "low": dq.low,
+                        }
                     )
 
-                    stock_quotes = quotes_by_stock.get(stock_id, [])
-                    latest_q = stock_quotes[-1] if stock_quotes else None
-                    rt_low = rt_q.get("low")
-                    eff_low = (
-                        float(rt_low)
-                        if rt_low is not None and float(rt_low) > 0
-                        else (
-                            float(latest_q.low)
-                            if latest_q
-                            and latest_q.trade_date == today_tw
-                            and latest_q.low
-                            and float(latest_q.low) > 0
-                            else None
+        # Step 2: Fetch MIS/Yahoo realtime quotes OUTSIDE any DB session (timeout=4.0s)
+        all_market_map = {**pred_market_map, **{sid: d["market"] for sid, d in disp_snapshots.items()}}
+        realtime_overrides: dict[str, dict[str, Any]] = {}
+        if all_market_map:
+            quotes = fetch_realtime_quotes(
+                list(all_market_map.keys()),
+                all_market_map,
+                timeout=4.0,
+            )
+            realtime_overrides = {
+                q["stock_id"]: q for q in quotes if q.get("stock_id")
+            }
+
+        # Step 3: Short DB write for volume spike alerts & alert evaluation
+        class _QuoteView:
+            __slots__ = ("trade_date", "close", "low")
+            def __init__(self, d: dict[str, Any]) -> None:
+                self.trade_date = d["trade_date"]
+                self.close = d["close"]
+                self.low = d["low"]
+
+        with SessionLocal() as session:
+            spike_alerts_created = False
+            for stock_id, disp in disp_snapshots.items():
+                rt_q = realtime_overrides.get(stock_id)
+                if rt_q is None or rt_q.get("quote_date") != today_tw.isoformat():
+                    continue
+                current_price = float(rt_q.get("price") or 0.0)
+                volume_lots = int(rt_q.get("volume_lots") or 0)
+                if current_price <= 0 or volume_lots <= 0:
+                    continue
+
+                daily_change_pct = float(
+                    rt_q.get("change_pct") if rt_q.get("change_pct") is not None else 0.0
+                )
+                base_price = disp["base_close_price"]
+                cum_ret = (
+                    round(((current_price - base_price) / base_price) * 100.0, 2)
+                    if base_price > 0
+                    else 0.0
+                )
+                limit_down_raw = rt_q.get("limit_down_price")
+                limit_down_price = (
+                    float(limit_down_raw) if limit_down_raw is not None else None
+                )
+
+                stock_quotes = [_QuoteView(q) for q in quotes_by_stock.get(stock_id, [])]
+                latest_q = stock_quotes[-1] if stock_quotes else None
+                rt_low = rt_q.get("low")
+                eff_low = (
+                    float(rt_low)
+                    if rt_low is not None and float(rt_low) > 0
+                    else (
+                        float(latest_q.low)
+                        if latest_q
+                        and latest_q.trade_date == today_tw
+                        and latest_q.low
+                        and float(latest_q.low) > 0
+                        else None
+                    )
+                )
+                _, _, is_ma20_pullback = compute_ma20_pullback(
+                    stock_quotes,
+                    current_price,
+                    effective_quote_date=today_tw,
+                    intraday_low=eff_low,
+                )
+
+                spike_strategy_tags: list[str] = []
+                if is_prodigal_zone_hit(
+                    cum_ret,
+                    daily_change_pct,
+                    current_price=current_price,
+                    limit_down_price=limit_down_price,
+                ):
+                    spike_strategy_tags.append("浪子回頭")
+                if cum_ret <= -20.0:
+                    spike_strategy_tags.append("日落西山")
+                if is_ma20_pullback:
+                    spike_strategy_tags.append("柳暗花明")
+
+                if not spike_strategy_tags:
+                    continue
+
+                spike_event = volume_spike_monitor.on_quote_tick(
+                    stock_id=stock_id,
+                    stock_name=disp["stock_name"],
+                    strategy_tags=spike_strategy_tags,
+                    price=current_price,
+                    change_pct=daily_change_pct,
+                    cum_volume=volume_lots,
+                    day_low=eff_low,
+                    timestamp=now_tw,
+                    market=disp["market"],
+                )
+                if spike_event:
+                    session.add(
+                        Alert(
+                            stock_id=spike_event["stock_id"],
+                            stock_name=spike_event["stock_name"],
+                            market=spike_event["market"],
+                            alert_type="VOLUME_SPIKE",
+                            severity="CRITICAL",
+                            title=spike_event["title"],
+                            message=spike_event["message"],
+                            trigger_value=float(spike_event["delta_vol"]),
+                            threshold_value=round(
+                                float(spike_event["mean_vol"]) * 3.0, 2
+                            ),
+                            trigger_date=today_tw,
+                            triggered_at=spike_event["triggered_at"],
+                            is_read=False,
+                            metadata_json={
+                                "event_key": spike_event["event_key"],
+                                "event_date": today_tw.isoformat(),
+                                "silent": False,
+                                "voice_enabled": True,
+                                "speech_text": spike_event["speech_text"],
+                                "spike_type": spike_event["spike_type"],
+                                "strategy_tags": spike_event["strategy_tags"],
+                                "delta_vol": spike_event["delta_vol"],
+                                "mean_vol": spike_event["mean_vol"],
+                                "ratio": spike_event["ratio"],
+                                "z_score": spike_event["z_score"],
+                                "amount_wan": spike_event["amount_wan"],
+                            },
                         )
                     )
-                    _, _, is_ma20_pullback = compute_ma20_pullback(
-                        stock_quotes,
-                        current_price,
-                        effective_quote_date=today_tw,
-                        intraday_low=eff_low,
-                    )
+                    spike_alerts_created = True
 
-                    spike_strategy_tags: list[str] = []
-                    if is_prodigal_zone_hit(
-                        cum_ret,
-                        daily_change_pct,
-                        current_price=current_price,
-                        limit_down_price=limit_down_price,
-                    ):
-                        spike_strategy_tags.append("浪子回頭")
-                    if cum_ret <= -20.0:
-                        spike_strategy_tags.append("日落西山")
-                    if is_ma20_pullback:
-                        spike_strategy_tags.append("柳暗花明")
-
-                    if not spike_strategy_tags:
-                        continue
-
-                    spike_event = volume_spike_monitor.on_quote_tick(
-                        stock_id=stock_id,
-                        stock_name=disp.stock_name,
-                        strategy_tags=spike_strategy_tags,
-                        price=current_price,
-                        change_pct=daily_change_pct,
-                        cum_volume=volume_lots,
-                        day_low=eff_low,
-                        timestamp=now_tw,
-                        market=disp.market,
-                    )
-                    if spike_event:
-                        session.add(
-                            Alert(
-                                stock_id=spike_event["stock_id"],
-                                stock_name=spike_event["stock_name"],
-                                market=spike_event["market"],
-                                alert_type="VOLUME_SPIKE",
-                                severity="CRITICAL",
-                                title=spike_event["title"],
-                                message=spike_event["message"],
-                                trigger_value=float(spike_event["delta_vol"]),
-                                threshold_value=round(
-                                    float(spike_event["mean_vol"]) * 3.0, 2
-                                ),
-                                trigger_date=today_tw,
-                                triggered_at=spike_event["triggered_at"],
-                                is_read=False,
-                                metadata_json={
-                                    "event_key": spike_event["event_key"],
-                                    "event_date": today_tw.isoformat(),
-                                    "silent": False,
-                                    "voice_enabled": True,
-                                    "speech_text": spike_event["speech_text"],
-                                    "spike_type": spike_event["spike_type"],
-                                    "strategy_tags": spike_event["strategy_tags"],
-                                    "delta_vol": spike_event["delta_vol"],
-                                    "mean_vol": spike_event["mean_vol"],
-                                    "ratio": spike_event["ratio"],
-                                    "z_score": spike_event["z_score"],
-                                    "amount_wan": spike_event["amount_wan"],
-                                },
-                            )
-                        )
-                        spike_alerts_created = True
-
-                if spike_alerts_created:
-                    session.commit()
+            if spike_alerts_created:
+                session.commit()
 
             evaluate_all_alerts(session, realtime_overrides=realtime_overrides)
     except Exception as exc:
-        logger.warning("Intraday 10s monitor error: %s", exc)
+        logger.warning("Intraday 15s monitor error: %s", exc)
     finally:
         _intraday_monitor_lock.release()
 
@@ -555,9 +596,9 @@ def start_scheduler() -> BackgroundScheduler:
     )
     scheduler.add_job(
         run_intraday_disposition_and_prediction_monitor,
-        trigger=IntervalTrigger(seconds=10, timezone="Asia/Taipei"),
+        trigger=IntervalTrigger(seconds=15, timezone="Asia/Taipei"),
         id="intraday_10s_monitor",
-        name="Intraday 10s Disposition & Prediction Monitor (09:00-13:31 Asia/Taipei)",
+        name="Intraday 15s Disposition & Prediction Monitor (09:00-13:31 Asia/Taipei)",
         max_instances=1,
         coalesce=True,
         replace_existing=True,

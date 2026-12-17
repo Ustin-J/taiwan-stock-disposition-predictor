@@ -445,7 +445,7 @@ def evaluate_predictions(
                 elif sid in att_by_stock_date and att_by_stock_date[sid]:
                     first_att = next(iter(att_by_stock_date[sid].values()))
                     mkt_map[sid] = first_att.market
-            for q in fetch_realtime_quotes(list(candidate_ids), mkt_map):
+            for q in fetch_realtime_quotes(list(candidate_ids), mkt_map, non_blocking_stale=True):
                 overrides[q["stock_id"]] = q
         except Exception:
             pass

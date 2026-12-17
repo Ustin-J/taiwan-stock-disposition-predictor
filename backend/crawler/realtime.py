@@ -26,6 +26,7 @@ FUGLE_API_BASE = "https://api.fugle.tw/marketdata/v1.0/stock/intraday/quote"
 _CACHE_TTL_INTRADAY_SEC = 15.0
 _CACHE_TTL_POSTMARKET_SEC = 60.0
 _CACHE_LOCK = threading.Lock()
+_FETCH_INFLIGHT_LOCK = threading.Lock()
 _RT_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 
 # Per-trading-day last valid executed trade price (prevents z == "-" from reverting to prev_close)
@@ -300,63 +301,53 @@ def _fetch_mis_chunk(
     return out
 
 
-def fetch_realtime_quotes(
-    stock_ids: list[str],
-    market_map: Optional[dict[str, str]] = None,
-    timeout: float = 5.0,
-) -> list[dict[str, Any]]:
-    """Fetch realtime quotes with deduplication, 15s unified cache, and concurrent batching."""
-    clean_ids = list(dict.fromkeys(sid.strip() for sid in stock_ids if sid and sid.strip()))
-    if not clean_ids:
-        return []
+def _fetch_quotes_into_cache(
+    to_fetch: list[str],
+    market_map: Optional[dict[str, str]],
+    timeout: float,
+) -> dict[str, dict[str, Any]]:
+    """Fetch quotes from Fugle/MIS/Yahoo and update _RT_CACHE under _FETCH_INFLIGHT_LOCK."""
+    fetched: dict[str, dict[str, Any]] = {}
+    if not _FETCH_INFLIGHT_LOCK.acquire(blocking=False):
+        return fetched
 
-    now_ts = pytime.monotonic()
-    results_by_id: dict[str, dict[str, Any]] = {}
-    to_fetch: list[str] = []
-
-    ttl_sec = _CACHE_TTL_INTRADAY_SEC if is_tw_market_open() else _CACHE_TTL_POSTMARKET_SEC
-    with _CACHE_LOCK:
-        for sid in clean_ids:
-            cached = _RT_CACHE.get(sid)
-            if cached and (now_ts - cached[0]) < ttl_sec:
-                results_by_id[sid] = cached[1]
-            else:
-                to_fetch.append(sid)
-
-    if to_fetch:
+    try:
         fugle_key = os.getenv("FUGLE_API_KEY", "").strip()
         remaining_ids: list[str] = []
         if fugle_key:
             for sid in to_fetch:
                 quote = _fetch_fugle_quote(sid, fugle_key)
                 if quote is not None:
-                    results_by_id[sid] = quote
+                    fetched[sid] = quote
                 else:
                     remaining_ids.append(sid)
         else:
             remaining_ids = to_fetch
 
         if remaining_ids:
-            chunk_size = 15
+            chunk_size = 30
             chunks = [
                 remaining_ids[i : i + chunk_size]
                 for i in range(0, len(remaining_ids), chunk_size)
             ]
             if len(chunks) == 1:
                 for q in _fetch_mis_chunk(chunks[0], market_map, timeout):
-                    results_by_id.setdefault(q["stock_id"], q)
+                    fetched.setdefault(q["stock_id"], q)
             else:
-                with ThreadPoolExecutor(max_workers=min(4, len(chunks))) as pool:
+                with ThreadPoolExecutor(max_workers=min(2, len(chunks))) as pool:
                     futures = [
                         pool.submit(_fetch_mis_chunk, c, market_map, timeout)
                         for c in chunks
                     ]
                     for fut in as_completed(futures):
-                        for q in fut.result():
-                            results_by_id.setdefault(q["stock_id"], q)
+                        try:
+                            for q in fut.result():
+                                fetched.setdefault(q["stock_id"], q)
+                        except Exception:
+                            pass
 
             # Fallback to Yahoo Finance for any stock missing due to MIS chunk failure/timeout
-            missing_ids = [sid for sid in remaining_ids if sid not in results_by_id]
+            missing_ids = [sid for sid in remaining_ids if sid not in fetched]
             if missing_ids:
                 logger.warning(
                     "MIS missing %d/%d quotes; falling back to Yahoo Finance",
@@ -364,7 +355,7 @@ def fetch_realtime_quotes(
                     len(remaining_ids),
                 )
                 today_tw = datetime.now(TAIPEI_TZ).date()
-                with ThreadPoolExecutor(max_workers=min(8, len(missing_ids))) as pool:
+                with ThreadPoolExecutor(max_workers=min(12, len(missing_ids))) as pool:
                     yh_futures = {
                         pool.submit(_fetch_yahoo_quote, sid, (market_map or {}).get(sid)): sid
                         for sid in missing_ids
@@ -376,7 +367,7 @@ def fetch_realtime_quotes(
                         except Exception:
                             yh = None
                         if yh and yh.get("price"):
-                            results_by_id[sid] = yh
+                            fetched[sid] = yh
                             with _CACHE_LOCK:
                                 _reset_daily_valid_cache_if_needed(today_tw)
                                 _LAST_VALID_INTRADAY[sid] = {
@@ -387,8 +378,61 @@ def fetch_realtime_quotes(
 
         store_ts = pytime.monotonic()
         with _CACHE_LOCK:
+            for sid, q in fetched.items():
+                _RT_CACHE[sid] = (store_ts, q)
+    finally:
+        _FETCH_INFLIGHT_LOCK.release()
+    return fetched
+
+
+def fetch_realtime_quotes(
+    stock_ids: list[str],
+    market_map: Optional[dict[str, str]] = None,
+    timeout: float = 4.0,
+    non_blocking_stale: bool = False,
+) -> list[dict[str, Any]]:
+    """Fetch realtime quotes with deduplication, 15s cache, and stale-while-revalidate."""
+    clean_ids = list(dict.fromkeys(sid.strip() for sid in stock_ids if sid and sid.strip()))
+    if not clean_ids:
+        return []
+
+    now_ts = pytime.monotonic()
+    results_by_id: dict[str, dict[str, Any]] = {}
+    stale_by_id: dict[str, dict[str, Any]] = {}
+    to_fetch: list[str] = []
+
+    ttl_sec = _CACHE_TTL_INTRADAY_SEC if is_tw_market_open() else _CACHE_TTL_POSTMARKET_SEC
+    with _CACHE_LOCK:
+        for sid in clean_ids:
+            cached = _RT_CACHE.get(sid)
+            if cached and (now_ts - cached[0]) < ttl_sec:
+                results_by_id[sid] = cached[1]
+            else:
+                if cached:
+                    stale_by_id[sid] = cached[1]
+                to_fetch.append(sid)
+
+    if to_fetch:
+        # If caller allows stale-while-revalidate and we have stale cache for all/most items,
+        # return stale immediately (<1ms) and refresh in a background daemon thread.
+        if non_blocking_stale and stale_by_id:
             for sid in to_fetch:
-                if sid in results_by_id:
-                    _RT_CACHE[sid] = (store_ts, results_by_id[sid])
+                if sid in stale_by_id:
+                    results_by_id[sid] = stale_by_id[sid]
+            if not _FETCH_INFLIGHT_LOCK.locked():
+                threading.Thread(
+                    target=_fetch_quotes_into_cache,
+                    args=(list(to_fetch), dict(market_map or {}), timeout),
+                    name="rt-quote-refresh",
+                    daemon=True,
+                ).start()
+            return [results_by_id[sid] for sid in clean_ids if sid in results_by_id]
+
+        fetched = _fetch_quotes_into_cache(to_fetch, market_map, timeout)
+        for sid in to_fetch:
+            if sid in fetched:
+                results_by_id[sid] = fetched[sid]
+            elif sid in stale_by_id:
+                results_by_id[sid] = stale_by_id[sid]
 
     return [results_by_id[sid] for sid in clean_ids if sid in results_by_id]

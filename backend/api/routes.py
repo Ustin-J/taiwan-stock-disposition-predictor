@@ -251,6 +251,7 @@ def _compute_dispositions_payload(
             rt_quotes = fetch_realtime_quotes(
                 list(grouped.keys()),
                 {sid: grp[-1].market for sid, grp in grouped.items()},
+                non_blocking_stale=True,
             )
             rt_map = {q["stock_id"]: q for q in rt_quotes}
         except Exception:
