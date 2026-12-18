@@ -258,7 +258,11 @@ export default function HomePage() {
           </div>
         )}
         {activeTab === "market" && (
-          <MarketTab onDataSourceChange={setDataSource} />
+          <MarketTab
+            onDataSourceChange={setDataSource}
+            onLastPolledChange={setLastPolled}
+            refreshSignal={refreshSignal}
+          />
         )}
         {activeTab === "predictions" && (
           <PredictionsTab

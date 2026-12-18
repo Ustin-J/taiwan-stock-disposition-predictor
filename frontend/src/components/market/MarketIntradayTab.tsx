@@ -31,6 +31,49 @@ function fmtNum(val: number | null | undefined, digits = 2): string {
   });
 }
 
+function fmtUpdatedAt(iso: string): string {
+  try {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return iso;
+    const tz = "Asia/Taipei";
+    const dStr = d.toLocaleDateString("en-CA", { timeZone: tz });
+    const tStr = d.toLocaleTimeString("zh-TW", {
+      timeZone: tz,
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hour12: false,
+    });
+    return `${dStr} ${tStr}`;
+  } catch {
+    return iso;
+  }
+}
+
+const FIXED_DAY_SLOTS: string[] = (() => {
+  const slots: string[] = [];
+  for (let m = 8 * 60 + 45; m <= 13 * 60 + 45; m += 1) {
+    const hh = String(Math.floor(m / 60)).padStart(2, "0");
+    const mm = String(m % 60).padStart(2, "0");
+    slots.push(`${hh}:${mm}`);
+  }
+  return slots;
+})();
+
+const FIXED_X_TICKS = [
+  "08:45",
+  "09:15",
+  "09:45",
+  "10:15",
+  "10:45",
+  "11:15",
+  "11:45",
+  "12:15",
+  "12:45",
+  "13:15",
+  "13:45",
+];
+
 function fmtInt(val: number | null | undefined): string {
   if (typeof val !== "number" || !Number.isFinite(val)) return "—";
   return Math.round(val).toLocaleString("en-US");
@@ -136,7 +179,26 @@ export function MarketIntradayTab({ active = true, onDataSourceChange }: MarketI
     return () => clearInterval(timer);
   }, [active, fetchIntraday]);
 
-  const points = data?.points ?? [];
+  const rawPoints = data?.points ?? [];
+  const points = useMemo(() => {
+    if (rawPoints.length === 0) return [];
+    const byTime = new Map<string, IntradayPoint>();
+    for (const p of rawPoints) {
+      if (p.time) byTime.set(p.time, p);
+    }
+    return FIXED_DAY_SLOTS.map((tm) => {
+      const hit = byTime.get(tm);
+      return (
+        hit ?? {
+          time: tm,
+          taiex: null,
+          avg_price: null,
+          txf: null,
+          volume_billion: null,
+        }
+      );
+    });
+  }, [rawPoints]);
   const prevClose = data?.prev_close ?? 0;
 
   const latestTaiex = useMemo(() => {
@@ -259,7 +321,7 @@ export function MarketIntradayTab({ active = true, onDataSourceChange }: MarketI
             <h3 className="text-sm font-semibold text-slate-100">分時走勢</h3>
             {data?.last_updated && (
               <span className="text-[11px] font-mono text-slate-500 tabular-nums">
-                {data.last_updated}
+                {fmtUpdatedAt(data.last_updated)}
               </span>
             )}
           </div>
@@ -363,10 +425,10 @@ export function MarketIntradayTab({ active = true, onDataSourceChange }: MarketI
                 />
                 <XAxis
                   dataKey="time"
+                  ticks={FIXED_X_TICKS}
                   stroke="#475569"
                   tick={{ fill: "#94A3B8", fontSize: 11 }}
                   tickLine={false}
-                  minTickGap={36}
                 />
                 <YAxis
                   yAxisId="price"

@@ -157,10 +157,8 @@ def _calculate_trigger_price_and_volume(
     ):
         complete_pairs.append((eff_data_date, float(current_price), int(current_volume_lots or 0)))
 
-    is_tpex = (stock_market or "").strip().upper() in {"TPEX", "OTC", "TWO"}
-    pct_a = 30.0 if is_tpex else 32.0
-    pct_b = 23.0 if is_tpex else 25.0
-    spread_b = 40.0 if is_tpex else 50.0
+    # 2026/12/18 新制：上市與上櫃第一款統一為 6 日累積漲跌幅 35%，刪除高價差條款
+    pct_a = 35.0
 
     # 1. 固定觸發量門檻（完全獨立於當日成交量）
     shares = get_issued_shares(stock_id, stock_market)
@@ -218,7 +216,7 @@ def _calculate_trigger_price_and_volume(
     else:
         trigger_turnover_rate = 10.0
 
-    # 2. 預測觸發價精準倒推（每日漲跌幅百分比相加 + 高價股價差條款）
+    # 2. 預測觸發價精準倒推（每日漲跌幅百分比相加，2026/12/18 第一款統一 35% 新制）
     if current_price <= 0:
         return {
             "trigger_price": 0.0,
@@ -245,7 +243,6 @@ def _calculate_trigger_price_and_volume(
     if len(complete_pairs) >= 6:
         window_6 = complete_pairs[-6:]
         p_prev = window_6[-1][1]
-        c_d1 = window_6[1][1]
         sum_5d_pct = 0.0
         for idx in range(1, 6):
             c_i = window_6[idx][1]
@@ -264,14 +261,8 @@ def _calculate_trigger_price_and_volume(
         vol_price_unreachable = bool(vol_trigger_price > limit_up)
 
         if not is_bearish:
-            p_a = p_prev * (1.0 + (pct_a - sum_5d_pct) / 100.0)
-            p_b = max(p_prev * (1.0 + (pct_b - sum_5d_pct) / 100.0), c_d1 + spread_b)
-            if p_b <= p_a:
-                raw_trigger = p_b
-                trigger_rule_tag = "高價差條款"
-            else:
-                raw_trigger = p_a
-                trigger_rule_tag = "標準漲幅"
+            raw_trigger = p_prev * (1.0 + (pct_a - sum_5d_pct) / 100.0)
+            trigger_rule_tag = "標準漲幅"
 
             trigger_price = round(max(0.01, raw_trigger), 2)
             if trigger_price <= limit_down:
@@ -281,14 +272,8 @@ def _calculate_trigger_price_and_volume(
             else:
                 trigger_price_note = ""
         else:
-            p_a = p_prev * (1.0 + (-pct_a - sum_5d_pct) / 100.0)
-            p_b = min(p_prev * (1.0 + (-pct_b - sum_5d_pct) / 100.0), c_d1 - spread_b)
-            if p_b >= p_a:
-                raw_trigger = p_b
-                trigger_rule_tag = "高價差條款"
-            else:
-                raw_trigger = p_a
-                trigger_rule_tag = "標準跌幅"
+            raw_trigger = p_prev * (1.0 + (-pct_a - sum_5d_pct) / 100.0)
+            trigger_rule_tag = "標準跌幅"
 
             trigger_price = round(max(0.01, raw_trigger), 2)
             if trigger_price >= limit_up:
@@ -808,6 +793,8 @@ def evaluate_predictions(
                 "is_upcoming_disposition": is_upcoming,
                 "is_active_disposition": stock_id in active_disp_ids,
                 "is_live_quote": bool(use_rt and rt.get("quote_date") == today_tw.isoformat()),
+                "open_price": (rt.get("open_price") if rt.get("open_price") is not None else rt.get("open")) if use_rt else None,
+                "quote_source": rt.get("source") if use_rt else None,
                 "last_trade_ts": rt.get("last_trade_ts") if use_rt else None,
                 "disposition_start_date": upcoming_disp.start_date.isoformat() if upcoming_disp else None,
                 "disposition_end_date": upcoming_disp.end_date.isoformat() if upcoming_disp else None,

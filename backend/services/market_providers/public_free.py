@@ -296,6 +296,43 @@ class PublicFreeMarketProvider(BaseMarketQuoteProvider):
             logger.debug("TWSE MI_5MINS (%s) failed: %s", target_date, exc)
         return vol_by_min, bid_10k, ask_10k
 
+    def _fetch_twse_chart_ohlc(self) -> tuple[dict[str, float], dict[str, float], Optional[float]]:
+        """Fetch live TWSE MIS 1-minute TAIEX & turnover (億元) from getChartOhlc.jsp."""
+        taiex_map: dict[str, float] = {}
+        vol_map: dict[str, float] = {}
+        try:
+            resp = requests.get(
+                "https://mis.twse.com.tw/stock/api/getChartOhlc.jsp",
+                params={"ex": "tse", "ch": "t00.tw"},
+                headers=DEFAULT_HEADERS,
+                timeout=6.0,
+            )
+            resp.raise_for_status()
+            arr = resp.json().get("ohlcArray") or []
+            for item in arr:
+                c_val = parse_number(item.get("c"))
+                s_val = parse_number(item.get("s"))
+                t_raw = item.get("t")
+                if t_raw is None:
+                    continue
+                try:
+                    ts_sec = int(float(t_raw)) * 100
+                    dt = datetime.fromtimestamp(ts_sec, tz=TAIPEI_TZ)
+                    hm = dt.strftime("%H:%M")
+                except Exception:
+                    continue
+                if hm < "09:00" or hm > "13:30":
+                    continue
+                if c_val is not None and c_val > 0:
+                    taiex_map[hm] = round(float(c_val), 2)
+                if s_val is not None and s_val >= 0:
+                    vol_map[hm] = round(vol_map.get(hm, 0.0) + float(s_val) / 100.0, 2)
+            total_b = round(sum(vol_map.values()), 2) if vol_map else None
+            return taiex_map, vol_map, total_b
+        except Exception as exc:
+            logger.debug("TWSE getChartOhlc failed: %s", exc)
+            return {}, {}, None
+
     def _fetch_yahoo_twii_1m(self) -> Optional[dict[str, Any]]:
         try:
             url = YAHOO_CHART_URL.format(symbol="%5ETWII")
@@ -525,21 +562,29 @@ class PublicFreeMarketProvider(BaseMarketQuoteProvider):
                     prev_vol_billion = r["volume_billion"]
                     break
 
-        # Fetch TXF 1m chart & TWSE MI_5MINS (minute turnover + bid/ask 10k lots) in parallel
-        with ThreadPoolExecutor(max_workers=2, thread_name_prefix="mkt-intraday-extra") as extra_pool:
+        # Fetch TXF 1m chart, TWSE MI_5MINS, and live TWSE getChartOhlc in parallel
+        with ThreadPoolExecutor(max_workers=3, thread_name_prefix="mkt-intraday-extra") as extra_pool:
             f_txf_1m = (
                 extra_pool.submit(self._fetch_taifex_txf_1m, str(txf_quote["symbol_id"]))
                 if txf_quote and txf_quote.get("symbol_id")
                 else None
             )
             f_mi5 = extra_pool.submit(self._fetch_twse_mi_5mins, data_date)
+            f_ohlc = extra_pool.submit(self._fetch_twse_chart_ohlc)
             txf_1m_map = f_txf_1m.result() if f_txf_1m else {}
             mi5_vol_map, mi5_bid_10k, mi5_ask_10k = f_mi5.result()
+            ohlc_taiex_map, ohlc_vol_map, ohlc_total_vol_b = f_ohlc.result()
+
+        if today_vol_billion is None and ohlc_total_vol_b is not None:
+            today_vol_billion = ohlc_total_vol_b
+        eff_vol_map = mi5_vol_map if mi5_vol_map else ohlc_vol_map
 
         # Record live ticks into per-day buffer
         now_hm = datetime.now(TAIPEI_TZ).strftime("%H:%M")
         with self._lock:
             day_buf = self._tick_buffer.setdefault(data_date, {"taiex": {}, "txf": {}})
+            if ohlc_taiex_map:
+                day_buf["taiex"].update(ohlc_taiex_map)
             if market_open and mis_price is not None:
                 day_buf["taiex"][now_hm] = mis_price
             if txf_1m_map:
@@ -559,8 +604,8 @@ class PublicFreeMarketProvider(BaseMarketQuoteProvider):
 
         for b in yahoo_bars:
             hm = b["time"]
-            vol_b: Optional[float] = mi5_vol_map.get(hm)
-            if vol_b is None and not mi5_vol_map and today_vol_billion is not None and total_yahoo_vol > 0:
+            vol_b: Optional[float] = eff_vol_map.get(hm)
+            if vol_b is None and not eff_vol_map and today_vol_billion is not None and total_yahoo_vol > 0:
                 vol_b = round(today_vol_billion * (b["volume"] / total_yahoo_vol), 2)
             pts_map[hm] = {
                 "time": hm,
@@ -575,7 +620,7 @@ class PublicFreeMarketProvider(BaseMarketQuoteProvider):
                     "time": hm,
                     "taiex": round(val, 2),
                     "txf": txf_ticks.get(hm),
-                    "volume_billion": mi5_vol_map.get(hm),
+                    "volume_billion": eff_vol_map.get(hm),
                 }
             else:
                 pts_map[hm]["taiex"] = round(val, 2)
@@ -586,34 +631,45 @@ class PublicFreeMarketProvider(BaseMarketQuoteProvider):
                     "time": hm,
                     "taiex": None,
                     "txf": round(val, 2),
-                    "volume_billion": mi5_vol_map.get(hm),
+                    "volume_billion": eff_vol_map.get(hm),
                 }
             else:
                 pts_map[hm]["txf"] = round(val, 2)
 
-        for hm, v_val in mi5_vol_map.items():
+        for hm, v_val in eff_vol_map.items():
             if hm in pts_map and pts_map[hm].get("volume_billion") is None:
                 pts_map[hm]["volume_billion"] = v_val
 
-        # Ensure latest point reflects MIS & TXF latest price
+        # Ensure latest point reflects MIS & TXF latest price and compute VWAP avg_price
         sorted_times = sorted(pts_map.keys())
         points: list[dict[str, Any]] = []
+        running_pv = 0.0
+        running_vol = 0.0
         running_sum = 0.0
         running_cnt = 0
         for hm in sorted_times:
             row = pts_map[hm]
             tx = row["taiex"]
+            vb = row["volume_billion"]
             if tx is not None:
                 running_sum += tx
                 running_cnt += 1
-            avg_p = round(running_sum / running_cnt, 2) if running_cnt > 0 else None
+                if vb is not None and vb > 0:
+                    running_pv += tx * vb
+                    running_vol += vb
+            if running_vol > 0:
+                avg_p = round(running_pv / running_vol, 2)
+            elif running_cnt > 0:
+                avg_p = round(running_sum / running_cnt, 2)
+            else:
+                avg_p = None
             points.append(
                 {
                     "time": hm,
                     "taiex": tx,
                     "avg_price": avg_p,
                     "txf": row["txf"],
-                    "volume_billion": row["volume_billion"],
+                    "volume_billion": vb,
                 }
             )
 

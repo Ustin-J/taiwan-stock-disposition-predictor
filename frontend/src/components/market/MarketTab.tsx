@@ -12,6 +12,8 @@ import type { MarketOverviewResponse } from "@/types/market";
 
 interface MarketTabProps {
   onDataSourceChange?: (source: DataSourceMode) => void;
+  onLastPolledChange?: (timeStr: string) => void;
+  refreshSignal?: number;
 }
 
 type MarketSubTab = "intraday" | "kline" | "sectors" | "global";
@@ -23,7 +25,11 @@ const SUB_TABS: { id: MarketSubTab; label: string }[] = [
   { id: "global", label: "國際股市" },
 ];
 
-export function MarketTab({ onDataSourceChange }: MarketTabProps) {
+export function MarketTab({
+  onDataSourceChange,
+  onLastPolledChange,
+  refreshSignal = 0,
+}: MarketTabProps) {
   const [subTab, setSubTab] = useState<MarketSubTab>("intraday");
   const [overview, setOverview] = useState<MarketOverviewResponse | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
@@ -37,6 +43,14 @@ export function MarketTab({ onDataSourceChange }: MarketTabProps) {
         setOverview(res);
         setError(null);
         onDataSourceChange?.("live");
+        onLastPolledChange?.(
+          new Date().toLocaleTimeString("zh-TW", {
+            hour12: false,
+            hour: "2-digit",
+            minute: "2-digit",
+            second: "2-digit",
+          })
+        );
       } catch (err) {
         onDataSourceChange?.("error");
         setError(err instanceof Error ? err.message : String(err));
@@ -44,8 +58,14 @@ export function MarketTab({ onDataSourceChange }: MarketTabProps) {
         if (!silent) setLoading(false);
       }
     },
-    [onDataSourceChange]
+    [onDataSourceChange, onLastPolledChange]
   );
+
+  useEffect(() => {
+    if (refreshSignal > 0) {
+      fetchOverview(true);
+    }
+  }, [refreshSignal, fetchOverview]);
 
   useEffect(() => {
     fetchOverview(false);
@@ -73,6 +93,14 @@ export function MarketTab({ onDataSourceChange }: MarketTabProps) {
                   txf: live.txf ?? prev.txf,
                 }
               : prev
+          );
+          onLastPolledChange?.(
+            new Date().toLocaleTimeString("zh-TW", {
+              hour12: false,
+              hour: "2-digit",
+              minute: "2-digit",
+              second: "2-digit",
+            })
           );
         }
       } catch {

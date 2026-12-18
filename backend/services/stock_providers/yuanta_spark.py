@@ -243,6 +243,13 @@ class YuantaSparkStockProvider(PublicFreeStockProvider):
                             iv = self._to_int(getattr(row, src_attr, None))
                             if iv is not None:
                                 q[dst_key] = iv
+                        # Only record last_trade_ts from WatchlistAll after today's OpenPrice > 0
+                        # so pre-open/stale yesterday Time cannot masquerade as today's live trade.
+                        if q.get("open") is not None and float(q["open"]) > 0:
+                            t_obj = getattr(row, "Time", None)
+                            hms_iso = self._parse_hms_from_yuanta_time(t_obj, today_iso)
+                            if hms_iso and not hms_iso.endswith("T00:00:00+08:00"):
+                                q["last_trade_ts"] = hms_iso
                         q["last_updated"] = _now_iso()
                         ev = self._sub_events.get(sid)
                         if ev:
@@ -321,13 +328,39 @@ class YuantaSparkStockProvider(PublicFreeStockProvider):
                 if not sid:
                     return
                 enum_idx = self._dotnet_types["enumQuoteIndexType"]
-                if objValue.IndexFlag == enum_idx.IndexFlag29:
+                open_enum = getattr(enum_idx, "開盤", None)
+                if open_enum is not None and objValue.IndexFlag == open_enum:
+                    op = self._to_float(getattr(objValue, "Value", None))
+                    if op is not None and op > 0:
+                        with self._yk_lock:
+                            self._reset_daily_state_if_needed(today_iso)
+                            q = self._yk_quotes.setdefault(sid, {"stock_id": sid, "data_date": today_iso})
+                            q["open"] = self._normalize_txf_price(sid, op)
+                            q["last_updated"] = _now_iso()
+                elif objValue.IndexFlag == enum_idx.IndexFlag29:
                     f29 = objValue.IndexFlag_29
                     p = self._to_float(getattr(f29, "Deal", None))
                     vol = self._to_int(getattr(f29, "Vol", None))
                     tvol = self._to_int(getattr(f29, "TotalVol", None))
                     out_v = self._to_int(getattr(f29, "TotalOutVol", None))
                     in_v = self._to_int(getattr(f29, "TotalInVol", None))
+                    t_obj = getattr(f29, "Time", None)
+                    hms_iso = self._parse_hms_from_yuanta_time(t_obj, today_iso)
+                    if hms_iso and hms_iso.endswith("T00:00:00+08:00"):
+                        hms_iso = None
+
+                    if hms_iso:
+                        try:
+                            lt_dt = datetime.fromisoformat(hms_iso)
+                            is_after_open_ts = (lt_dt.hour * 100 + lt_dt.minute) >= 900
+                        except Exception:
+                            is_after_open_ts = False
+                    else:
+                        now_dt = datetime.now(TAIPEI_TZ)
+                        is_after_open_ts = (now_dt.hour * 100 + now_dt.minute) >= 900
+                        if is_after_open_ts and p is not None and p > 0 and (tvol or 0) > 0:
+                            hms_iso = now_dt.isoformat(timespec="seconds")
+
                     with self._yk_lock:
                         self._reset_daily_state_if_needed(today_iso)
                         q = self._yk_quotes.setdefault(sid, {"stock_id": sid, "data_date": today_iso})
@@ -341,6 +374,11 @@ class YuantaSparkStockProvider(PublicFreeStockProvider):
                             q["total_out_vol"] = out_v
                         if in_v is not None:
                             q["total_in_vol"] = in_v
+                        if is_after_open_ts and p is not None and p > 0 and (tvol or 0) > 0:
+                            if q.get("open") is None or float(q.get("open") or 0) <= 0:
+                                q["open"] = self._normalize_txf_price(sid, p)
+                            if hms_iso:
+                                q["last_trade_ts"] = hms_iso
                         q["last_updated"] = _now_iso()
                         ev = self._sub_events.get(sid)
                         if ev:
@@ -862,6 +900,7 @@ class YuantaSparkStockProvider(PublicFreeStockProvider):
                         "stock_id": sid,
                         "price": price,
                         "open": q_snap.get("open"),
+                        "open_price": q_snap.get("open"),
                         "high": q_snap.get("high"),
                         "low": q_snap.get("low"),
                         "prev_close": prev_close,
@@ -870,6 +909,7 @@ class YuantaSparkStockProvider(PublicFreeStockProvider):
                         "est_volume_lots": estimate_eod_volume(vol_lots),
                         "limit_up_price": q_snap.get("limit_up"),
                         "limit_down_price": q_snap.get("limit_down"),
+                        "last_trade_ts": q_snap.get("last_trade_ts"),
                         "quote_date": q_snap.get("data_date") or today_iso,
                         "source": "yuanta",
                     }

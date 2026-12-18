@@ -107,7 +107,7 @@ function MiniSparkline({
           y1={refY.toFixed(1)}
           x2={width}
           y2={refY.toFixed(1)}
-          stroke="rgba(148,163,184,0.38)"
+          stroke="rgba(148,163,184,0.5)"
           strokeDasharray="2 2"
           strokeWidth="1"
         />

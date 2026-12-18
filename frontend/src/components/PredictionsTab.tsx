@@ -76,7 +76,7 @@ function getScenarioBadgeMeta(item: PredictionItem): {
       return {
         label: "② 只看量",
         badgeClass: "bg-cyan-500/15 text-cyan-300 border-cyan-500/35",
-        title: `只看量：價已穩過 25% 且第一款 32% 今日難達標，只看成交量 ≥ ${volLotsStr}`,
+        title: `只看量：價已穩過 25% 且第一款 35% 今日難達標，只看成交量 ≥ ${volLotsStr}`,
       };
     case "price_and_volume":
       return {
@@ -745,7 +745,7 @@ export function PredictionsTab({
           <span className="px-1.5 py-0.5 rounded bg-orange-500/15 text-orange-300 border border-orange-500/35 font-semibold whitespace-nowrap">
             ④ 價或量中一
           </span>
-          <span className="text-slate-300">價已過25%，「觸發價(32%)」或「觸發量」任中一邊即關</span>
+          <span className="text-slate-300">價已過25%，「觸發價(35%)」或「觸發量」任中一邊即關</span>
         </div>
       </div>
 
@@ -763,7 +763,7 @@ export function PredictionsTab({
                 <th className="py-3 px-3 text-right">
                   <span
                     className="inline-flex items-center justify-end gap-1 cursor-help"
-                    title="依官方 6 日累積漲幅（每日漲幅相加）與高價差條款倒推；實務仍會受當日大盤與類股偏離度影響約 1%～3%"
+                    title="依最新 2026/12/18 制度（6 日累積漲跌幅達 35%）倒推；實務仍會受當日大盤與類股偏離度影響約 1%～3%"
                   >
                     預測觸發價 / 距離
                     <HelpCircle className="w-3.5 h-3.5 text-slate-500" />
@@ -955,11 +955,6 @@ export function PredictionsTab({
                             return (
                               <div>
                                 <div className="flex items-center justify-end gap-1.5 flex-wrap">
-                                  {item.trigger_rule_tag === "高價差條款" && (
-                                    <span className="text-[10px] px-1 py-0.5 rounded bg-purple-500/20 text-purple-300 border border-purple-500/30 leading-none">
-                                      價差條款
-                                    </span>
-                                  )}
                                   <span
                                     className={`text-[10px] px-1.5 py-0.5 rounded border leading-none font-sans font-semibold ${
                                       isBearish

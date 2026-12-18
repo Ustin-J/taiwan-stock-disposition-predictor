@@ -543,7 +543,16 @@ def evaluate_prediction_reached_alerts(
         cur_vol = int(item.get("volume_lots") or item.get("current_volume") or 0)
         if not item.get("is_live_quote", False) or cur_vol <= 0:
             continue
+        open_price = item.get("open_price")
+        if open_price is not None and float(open_price) <= 0:
+            continue
         last_trade_ts_raw = item.get("last_trade_ts")
+        quote_source = str(item.get("quote_source") or preds.get("quote_source") or "").lower()
+        if quote_source == "yuanta":
+            if open_price is None or float(open_price) <= 0:
+                continue
+            if not last_trade_ts_raw:
+                continue
         if last_trade_ts_raw:
             try:
                 lt = datetime.fromisoformat(str(last_trade_ts_raw))
@@ -551,7 +560,8 @@ def evaluate_prediction_reached_alerts(
                 if lt_tw.date() != today_tw or (lt_tw.hour * 100 + lt_tw.minute) < 900:
                     continue
             except Exception:
-                pass
+                if quote_source == "yuanta":
+                    continue
 
         sname = item["stock_name"]
         zh_code = digits_to_chinese(sid)
