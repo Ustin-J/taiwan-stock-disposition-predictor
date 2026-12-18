@@ -79,6 +79,74 @@ class YuantaSparkStockProvider(PublicFreeStockProvider):
         self._txf_backfill_events: dict[str, threading.Event] = {}
         self._txf_backfill_lock = threading.Lock()
 
+        # Silence watchdog & auto-recovery state (non-blocking)
+        self._connected_since_m: float = 0.0
+        self._last_global_push_m: float = 0.0
+        self._last_push_m: dict[str, float] = {}
+        self._last_soft_heal_m: float = 0.0
+        self._last_reconnect_m: float = 0.0
+        self._reconnect_failures: int = 0
+        self._auth_circuit_broken: bool = False
+        self._recovery_in_progress: bool = False
+        self._recovery_lock = threading.Lock()
+
+    @staticmethod
+    def is_taifex_night_session(dt: Optional[datetime] = None) -> bool:
+        """Return True during TAIFEX night session (Mon-Fri 15:00-23:59, Tue-Sat 00:00-05:00)."""
+        cur = dt or datetime.now(TAIPEI_TZ)
+        wd = cur.weekday()
+        hhmm = cur.strftime("%H:%M")
+        return (wd < 5 and hhmm >= "15:00") or (wd in (1, 2, 3, 4, 5) and hhmm <= "05:00")
+
+    @staticmethod
+    def is_taifex_day_session(dt: Optional[datetime] = None) -> bool:
+        """Return True during TAIFEX day session (Mon-Fri 08:45-13:45)."""
+        cur = dt or datetime.now(TAIPEI_TZ)
+        wd = cur.weekday()
+        hhmm = cur.strftime("%H:%M")
+        return wd < 5 and "08:45" <= hhmm <= "13:45"
+
+    @staticmethod
+    def is_twse_spot_session(dt: Optional[datetime] = None) -> bool:
+        """Return True during TWSE/TPEx spot session (Mon-Fri 09:00-13:30)."""
+        cur = dt or datetime.now(TAIPEI_TZ)
+        wd = cur.weekday()
+        hhmm = cur.strftime("%H:%M")
+        return wd < 5 and "09:00" <= hhmm <= "13:30"
+
+    @classmethod
+    def is_active_trading_session(
+        cls,
+        contract_or_sid: Optional[str] = None,
+        dt: Optional[datetime] = None,
+    ) -> bool:
+        """Check whether the given symbol (or any market) is currently in a live trading session."""
+        if contract_or_sid:
+            code = contract_or_sid.strip().upper()
+            if code == "TXFPM1":
+                return cls.is_taifex_night_session(dt)
+            if code.startswith("TXF"):
+                return cls.is_taifex_day_session(dt)
+            return cls.is_twse_spot_session(dt)
+        return (
+            cls.is_taifex_night_session(dt)
+            or cls.is_taifex_day_session(dt)
+            or cls.is_twse_spot_session(dt)
+        )
+
+    def _sanitize_sys_msg(self, raw_text: Any) -> str:
+        """Mask account/password/cert strings before logging system messages."""
+        txt = str(raw_text or "").strip().replace("\r", " ").replace("\n", " ")
+        for secret in (self._account, self._password, self._pfx_password, self._pfx_path):
+            if secret and secret in txt:
+                txt = txt.replace(secret, "***")
+        return txt[:200]
+
+    def _mark_push_received(self, sid: str, now_m: Optional[float] = None) -> None:
+        ts = now_m if now_m is not None else pytime.monotonic()
+        self._last_push_m[sid] = ts
+        self._last_global_push_m = ts
+
     @property
     def provider_name(self) -> str:
         return "yuanta"
@@ -192,14 +260,44 @@ class YuantaSparkStockProvider(PublicFreeStockProvider):
         try:
             today_iso = datetime.now(TAIPEI_TZ).date().isoformat()
             if intMark == 0:
+                msg_parts = []
+                if objValue is not None:
+                    for attr in ("MsgCode", "MsgContent", "Msg", "Message"):
+                        val = getattr(objValue, attr, None)
+                        if val:
+                            msg_parts.append(f"{attr}={val}")
+                raw_summary = " ".join(msg_parts) if msg_parts else (str(objValue) if objValue is not None else "")
+                summary = self._sanitize_sys_msg(raw_summary)
+                logger.warning("Yuanta system notice (intMark=0, idx=%s): %s", strIndex, summary or "empty")
+                low = f"{strIndex} {summary}".lower()
+                if any(k in low for k in ("disconnect", "timeout", "closed", "socket", "eof", "斷線", "逾時", "登出", "中斷")):
+                    self._connected = False
+                    if self.is_active_trading_session():
+                        self._trigger_recovery(force_reconnect=True, sid=None, reason="intMark0_disconnect")
                 return
 
             if intMark == 1 and strIndex == "Login":
                 status = objValue.LoginStatus
-                msg_code = str(status.MsgCode)
-                cnt = int(status.Count)
+                msg_code = str(getattr(status, "MsgCode", ""))
+                cnt = int(getattr(status, "Count", 0))
+                msg_text = self._sanitize_sys_msg(getattr(status, "MsgContent", getattr(status, "Msg", "")))
                 if msg_code in {"0001", "00001"} or cnt > 0:
                     self._login_ok = True
+                    self._auth_circuit_broken = False
+                else:
+                    auth_err = any(
+                        k in f"{msg_code} {msg_text}".lower()
+                        for k in ("密碼", "憑證", "帳號", "鎖定", "password", "cert", "pfx", "auth")
+                    )
+                    if auth_err:
+                        self._auth_circuit_broken = True
+                        logger.error(
+                            "Yuanta login auth failure (code=%s, msg=%s); circuit-breaker tripped to prevent lockout.",
+                            msg_code,
+                            msg_text,
+                        )
+                    else:
+                        logger.warning("Yuanta login rejected (code=%s, msg=%s).", msg_code, msg_text)
                 self._login_event.set()
                 return
 
@@ -251,6 +349,7 @@ class YuantaSparkStockProvider(PublicFreeStockProvider):
                             if hms_iso and not hms_iso.endswith("T00:00:00+08:00"):
                                 q["last_trade_ts"] = hms_iso
                         q["last_updated"] = _now_iso()
+                        self._mark_push_received(sid)
                         ev = self._sub_events.get(sid)
                         if ev:
                             ev.set()
@@ -312,6 +411,7 @@ class YuantaSparkStockProvider(PublicFreeStockProvider):
                     if hms_iso:
                         q["last_trade_ts"] = hms_iso
                     q["last_updated"] = _now_iso()
+                    self._mark_push_received(sid)
                     if hm and self._is_valid_session_hm(sid, hm):
                         tb = self._yk_ticks.setdefault(sid, {})
                         b = tb.setdefault(hm, {"time": hm, "price": p, "volume_lots": 0, "pv": 0.0})
@@ -380,6 +480,7 @@ class YuantaSparkStockProvider(PublicFreeStockProvider):
                             if hms_iso:
                                 q["last_trade_ts"] = hms_iso
                         q["last_updated"] = _now_iso()
+                        self._mark_push_received(sid)
                         ev = self._sub_events.get(sid)
                         if ev:
                             ev.set()
@@ -426,6 +527,8 @@ class YuantaSparkStockProvider(PublicFreeStockProvider):
     def _ensure_connected(self) -> bool:
         if self._connected:
             return True
+        if self._auth_circuit_broken:
+            return False
         if not self._connect_lock.acquire(blocking=False):
             return self._connected
         try:
@@ -501,6 +604,10 @@ class YuantaSparkStockProvider(PublicFreeStockProvider):
             if self._login_event.wait(timeout=15.0) and self._login_ok:
                 self._api = api
                 self._connected = True
+                now_m = pytime.monotonic()
+                self._connected_since_m = now_m
+                self._last_global_push_m = now_m
+                self._reconnect_failures = 0
                 logger.info("YuantaSparkStockProvider connected & logged in (%s).", self._env_mode)
             else:
                 logger.warning("YuantaSparkStockProvider login failed or timed out; falling back to PublicFree.")
@@ -515,6 +622,200 @@ class YuantaSparkStockProvider(PublicFreeStockProvider):
             self._connecting = False
             self._connect_lock.release()
         return self._connected
+
+    def _teardown_connection(self) -> None:
+        """Close current Yuanta API handle safely without touching subscription records."""
+        api = self._api
+        self._connected = False
+        self._api = None
+        if api is not None:
+            try:
+                api.LogOut()
+                api.Close()
+                api.Dispose()
+            except Exception:
+                pass
+
+    def _resubscribe_symbol(self, sid: str, market_hint: Optional[str]) -> None:
+        """Snapshot WatchListAll and subscribe WatchlistAll + StockTick (+FiveTickA for stocks)."""
+        if not self._connected or self._api is None or not self._dotnet_types:
+            return
+        try:
+            List = self._dotnet_types["List"]
+            mkt = self._to_yuanta_market(market_hint)
+
+            q_list = List[self._dotnet_types["Quote"]]()
+            q_item = self._dotnet_types["Quote"]()
+            q_item.MarketType = mkt
+            q_item.StockCode = sid
+            q_list.Add(q_item)
+            self._api.GetWatchListAll(self._account, q_list)
+
+            w_list = List[self._dotnet_types["WatchlistAll"]]()
+            w_item = self._dotnet_types["WatchlistAll"]()
+            w_item.MarketType = mkt
+            w_item.StockCode = sid
+            w_list.Add(w_item)
+            self._api.SubscribeWatchlistAll(self._account, w_list)
+
+            t_list = List[self._dotnet_types["StockTick"]]()
+            t_item = self._dotnet_types["StockTick"]()
+            t_item.MarketType = mkt
+            t_item.StockCode = sid
+            t_list.Add(t_item)
+            self._api.SubscribeStockTick(self._account, t_list)
+
+            if not (market_hint and market_hint.strip().upper() == "TAIFEX"):
+                f_list = List[self._dotnet_types["FiveTickA"]]()
+                f_item = self._dotnet_types["FiveTickA"]()
+                f_item.MarketType = mkt
+                f_item.StockCode = sid
+                f_list.Add(f_item)
+                self._api.SubscribeFiveTickA(self._account, f_list)
+        except Exception as exc:
+            logger.warning("Yuanta resubscribe %s failed: %s", sid, exc)
+
+    def _run_recovery(self, stage: int, sid: Optional[str], reason: str) -> None:
+        """Background worker for Stage 1 (soft heal) or Stage 2 (full reconnect + restore)."""
+        try:
+            if self._auth_circuit_broken:
+                return
+            if stage == 1:
+                logger.warning("Yuanta Stage-1 soft self-heal (%s, sid=%s)", reason, sid)
+                if sid:
+                    mkt = "TAIFEX" if sid.upper().startswith("TXF") else None
+                    self._resubscribe_symbol(sid, mkt)
+                    if sid.upper().startswith("TXF"):
+                        now_tw = datetime.now(TAIPEI_TZ)
+                        ev = threading.Event()
+                        self._backfill_txf_1m_from_taifex(sid, self._compute_day_txf_code(now_tw), ev)
+                return
+
+            logger.warning("Yuanta Stage-2 full reconnect (%s, sid=%s)", reason, sid)
+            with self._yk_lock:
+                saved_subs = [(k, v.get("market")) for k, v in self._subs.items()]
+                saved_list_subs = list(self._list_subs)
+                saved_disp_subs = list(self._disp_subs)
+                self._list_subs.clear()
+                self._disp_subs.clear()
+
+            self._teardown_connection()
+            if not self._ensure_connected():
+                self._reconnect_failures += 1
+                logger.warning("Yuanta Stage-2 reconnect failed (failures=%d).", self._reconnect_failures)
+                return
+
+            self._reconnect_failures = 0
+            for sub_sid, sub_mkt in saved_subs:
+                self._resubscribe_symbol(sub_sid, sub_mkt)
+                if sub_sid.upper().startswith("TXF"):
+                    now_tw = datetime.now(TAIPEI_TZ)
+                    ev = threading.Event()
+                    self._backfill_txf_1m_from_taifex(sub_sid, self._compute_day_txf_code(now_tw), ev)
+            if saved_list_subs:
+                self.ensure_list_subscribed(saved_list_subs)
+            if saved_disp_subs:
+                self.ensure_disposition_subscribed(saved_disp_subs)
+            logger.info(
+                "Yuanta Stage-2 reconnect restored %d stream subs, %d list subs, %d disp subs.",
+                len(saved_subs),
+                len(saved_list_subs),
+                len(saved_disp_subs),
+            )
+        except Exception as exc:
+            logger.warning("Yuanta recovery(%s) error: %s", stage, exc)
+        finally:
+            with self._recovery_lock:
+                self._recovery_in_progress = False
+
+    def _trigger_recovery(
+        self,
+        *,
+        force_reconnect: bool = False,
+        sid: Optional[str] = None,
+        reason: str = "manual",
+        now_m: Optional[float] = None,
+        spawn_thread: bool = True,
+    ) -> Optional[str]:
+        """Schedule non-blocking Stage-1 or Stage-2 recovery respecting cooldowns & circuit breaker."""
+        if self._auth_circuit_broken:
+            return None
+        cur_m = now_m if now_m is not None else pytime.monotonic()
+        with self._recovery_lock:
+            if self._recovery_in_progress:
+                return None
+            if force_reconnect:
+                backoff = (
+                    min(300.0, 60.0 * (2 ** min(self._reconnect_failures, 3)))
+                    if self._reconnect_failures > 0
+                    else 60.0
+                )
+                if self._last_reconnect_m > 0 and (cur_m - self._last_reconnect_m) < backoff:
+                    return None
+                self._recovery_in_progress = True
+                self._last_reconnect_m = cur_m
+                stage = 2
+            else:
+                if self._last_soft_heal_m > 0 and (cur_m - self._last_soft_heal_m) < 30.0:
+                    return None
+                self._recovery_in_progress = True
+                self._last_soft_heal_m = cur_m
+                stage = 1
+
+        if spawn_thread:
+            t = threading.Thread(
+                target=self._run_recovery,
+                args=(stage, sid, reason),
+                daemon=True,
+                name=f"yuanta-recovery-s{stage}",
+            )
+            t.start()
+        else:
+            self._run_recovery(stage, sid, reason)
+        return f"stage{stage}"
+
+    def _maybe_schedule_silence_recovery(
+        self,
+        sid: Optional[str] = None,
+        now_m: Optional[float] = None,
+        now_tw: Optional[datetime] = None,
+        spawn_thread: bool = True,
+    ) -> Optional[str]:
+        """Non-blocking watchdog check: trigger Stage 1 (>=30s) or Stage 2 (>=60s) during active sessions."""
+        if self._auth_circuit_broken:
+            return None
+        if not self.is_active_trading_session(sid, now_tw):
+            return None
+        cur_m = now_m if now_m is not None else pytime.monotonic()
+        last_ts = (
+            (self._last_push_m.get(sid) if sid else None)
+            or self._last_global_push_m
+            or self._connected_since_m
+        )
+        if not self._connected:
+            return self._trigger_recovery(
+                force_reconnect=True, sid=sid, reason="disconnected", now_m=cur_m, spawn_thread=spawn_thread
+            )
+        if last_ts <= 0:
+            return None
+        idle_sec = cur_m - last_ts
+        if idle_sec >= 60.0:
+            return self._trigger_recovery(
+                force_reconnect=True,
+                sid=sid,
+                reason=f"silence_{int(idle_sec)}s",
+                now_m=cur_m,
+                spawn_thread=spawn_thread,
+            )
+        if idle_sec >= 30.0:
+            return self._trigger_recovery(
+                force_reconnect=False,
+                sid=sid,
+                reason=f"silence_{int(idle_sec)}s",
+                now_m=cur_m,
+                spawn_thread=spawn_thread,
+            )
+        return None
 
     def _unsubscribe_stock(self, sid: str, market_hint: Optional[str]) -> None:
         if not self._connected or self._api is None:
@@ -758,6 +1059,7 @@ class YuantaSparkStockProvider(PublicFreeStockProvider):
         """Read latest pushed quotes purely from memory (<0.1ms, zero DB/API calls)."""
         from backend.crawler.realtime import estimate_eod_volume
 
+        self._maybe_schedule_silence_recovery(None)
         today_iso = datetime.now(TAIPEI_TZ).date().isoformat()
         out: list[dict[str, Any]] = []
         with self._yk_lock:
@@ -1223,8 +1525,14 @@ class YuantaSparkStockProvider(PublicFreeStockProvider):
     def get_taifex_txf_quote(self) -> Optional[dict[str, Any]]:
         """Read-only in-memory TXF quote + sparkline from Yuanta TAIFEX stream."""
         contract_code, session_label, is_live_session = self.get_active_txf_contract()
-        if not self._ensure_subscribed(contract_code, "TAIFEX"):
-            return None
+        if self._connected or self._yk_quotes.get(contract_code):
+            self._maybe_schedule_silence_recovery(contract_code)
+            with self._yk_lock:
+                if contract_code in self._subs:
+                    self._subs[contract_code]["last_access"] = pytime.monotonic()
+        if not self._yk_quotes.get(contract_code):
+            if self._recovery_in_progress or not self._ensure_subscribed(contract_code, "TAIFEX"):
+                return None
         self._ensure_txf_history_backfill(contract_code)
 
         with self._yk_lock:
