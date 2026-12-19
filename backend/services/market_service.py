@@ -90,12 +90,18 @@ def get_market_txf_live() -> dict[str, Any]:
 
 
 def get_market_intraday() -> dict[str, Any]:
+    from backend.services.txf_cache import load_txf_slot, save_txf_slot
+
     raw = dict(get_market_provider().get_intraday())
     raw.pop("_mis_price", None)
     raw.pop("_txf_quote", None)
     ytxf = _get_yuanta_txf_if_active()
     if ytxf and ytxf.get("contract_code") != "TXFPM1" and ytxf.get("points"):
-        tick_map = {p["time"]: p["price"] for p in ytxf["points"] if p.get("time") and p.get("price")}
+        tick_map = {
+            p["time"]: p["price"]
+            for p in ytxf["points"]
+            if p.get("time") and p.get("price") and "08:45" <= str(p["time"]) <= "13:45"
+        }
         if tick_map and isinstance(raw.get("points"), list):
             updated_pts = []
             last_p = None
@@ -111,6 +117,40 @@ def get_market_intraday() -> dict[str, Any]:
             raw["points"] = updated_pts
             if ytxf.get("prev_close"):
                 raw["txf_prev_close"] = ytxf["prev_close"]
+            if len(tick_map) >= 2 and raw.get("data_date"):
+                save_txf_slot(
+                    "day",
+                    str(raw["data_date"]),
+                    str(ytxf.get("contract_code") or "TXF"),
+                    tick_map,
+                    prev_close=ytxf.get("prev_close"),
+                )
+    elif isinstance(raw.get("points"), list) and not any(p.get("txf") is not None for p in raw["points"]):
+        cached_day = load_txf_slot("day")
+        if cached_day and cached_day.get("points"):
+            c_date = cached_day.get("session_date")
+            r_date = raw.get("data_date")
+            if (not raw.get("is_market_open")) or (not r_date) or (c_date == r_date):
+                tick_map = {
+                    hm: float(val)
+                    for hm, val in cached_day["points"].items()
+                    if "08:45" <= hm <= "13:45"
+                }
+                if tick_map:
+                    updated_pts = []
+                    last_p = None
+                    for pt in raw["points"]:
+                        pt_copy = dict(pt)
+                        t = pt_copy.get("time")
+                        if t in tick_map:
+                            last_p = tick_map[t]
+                            pt_copy["txf"] = last_p
+                        elif last_p is not None:
+                            pt_copy["txf"] = last_p
+                        updated_pts.append(pt_copy)
+                    raw["points"] = updated_pts
+                    if not raw.get("txf_prev_close") and cached_day.get("prev_close"):
+                        raw["txf_prev_close"] = cached_day["prev_close"]
     return raw
 
 

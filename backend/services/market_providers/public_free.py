@@ -598,6 +598,26 @@ class PublicFreeMarketProvider(BaseMarketQuoteProvider):
             taiex_ticks = dict(day_buf["taiex"])
             txf_ticks = dict(day_buf["txf"])
 
+        from backend.services.txf_cache import load_txf_slot, save_txf_slot
+
+        day_txf_pts = {k: v for k, v in txf_ticks.items() if "08:45" <= k <= "13:45"}
+        if len(day_txf_pts) >= 2:
+            save_txf_slot(
+                "day",
+                data_date,
+                str((txf_quote or {}).get("symbol_id") or "TXF"),
+                day_txf_pts,
+                prev_close=txf_prev_close,
+            )
+        else:
+            cached_day = load_txf_slot("day")
+            if cached_day and cached_day.get("points") and (not market_open or cached_day.get("session_date") == data_date):
+                for hm, val in cached_day["points"].items():
+                    if "08:45" <= hm <= "13:45":
+                        txf_ticks.setdefault(hm, float(val))
+                if not txf_prev_close and cached_day.get("prev_close"):
+                    txf_prev_close = float(cached_day["prev_close"])
+
         # Build merged points map keyed by HH:MM
         pts_map: dict[str, dict[str, Any]] = {}
         total_yahoo_vol = sum(b["volume"] for b in yahoo_bars) if yahoo_bars else 0.0

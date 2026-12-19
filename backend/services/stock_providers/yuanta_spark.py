@@ -1524,6 +1524,8 @@ class YuantaSparkStockProvider(PublicFreeStockProvider):
 
     def get_taifex_txf_quote(self) -> Optional[dict[str, Any]]:
         """Read-only in-memory TXF quote + sparkline from Yuanta TAIFEX stream."""
+        from backend.services.txf_cache import get_txf_session_date, load_txf_slot, save_txf_slot
+
         contract_code, session_label, is_live_session = self.get_active_txf_contract()
         if self._connected or self._yk_quotes.get(contract_code):
             self._maybe_schedule_silence_recovery(contract_code)
@@ -1535,9 +1537,34 @@ class YuantaSparkStockProvider(PublicFreeStockProvider):
                 return None
         self._ensure_txf_history_backfill(contract_code)
 
+        is_night = contract_code == "TXFPM1"
+        slot = "night" if is_night else "day"
+        session_date = get_txf_session_date(is_night)
+
         with self._yk_lock:
             q = dict(self._yk_quotes.get(contract_code) or {})
             ticks = dict(self._yk_ticks.get(contract_code) or {})
+
+        # Cold-start / closed-session persistent cache fallback when < 2 live ticks
+        valid_live_cnt = sum(1 for hm in ticks if self._is_valid_session_hm(contract_code, hm))
+        if valid_live_cnt < 2:
+            cached = load_txf_slot(slot)
+            if cached and cached.get("points") and (not is_live_session or cached.get("session_date") == session_date):
+                restored: dict[str, dict[str, Any]] = {}
+                for hm, cp in cached["points"].items():
+                    if self._is_valid_session_hm(contract_code, hm):
+                        restored[hm] = {"time": hm, "price": float(cp), "volume_lots": 0, "pv": 0.0}
+                if len(restored) >= 2:
+                    for hm, b in ticks.items():
+                        if self._is_valid_session_hm(contract_code, hm):
+                            restored[hm] = b
+                    ticks = restored
+                    with self._yk_lock:
+                        existing = self._yk_ticks.setdefault(contract_code, {})
+                        for hm, b in restored.items():
+                            existing.setdefault(hm, b)
+                if not q.get("prev_close") and cached.get("prev_close"):
+                    q["prev_close"] = cached["prev_close"]
 
         price = q.get("price") or q.get("prev_close")
         if price is None:
@@ -1555,6 +1582,7 @@ class YuantaSparkStockProvider(PublicFreeStockProvider):
         ordered_ticks = [dict(ticks[k]) for k in ordered_keys]
 
         series: list[float] = []
+        persist_pts: dict[str, float] = {}
         for b in ordered_ticks:
             raw_p = b.get("price")
             if raw_p is None:
@@ -1565,6 +1593,11 @@ class YuantaSparkStockProvider(PublicFreeStockProvider):
             if prev_close > 0 and abs(val - prev_close) / prev_close > 0.12:
                 continue
             series.append(val)
+            if b.get("time"):
+                persist_pts[str(b["time"])] = val
+
+        if is_live_session and len(persist_pts) >= 2:
+            save_txf_slot(slot, session_date, contract_code, persist_pts, prev_close=prev_close)
 
         cur_p = self._normalize_txf_price(contract_code, price_f)
         if cur_p > 0:
@@ -1572,6 +1605,8 @@ class YuantaSparkStockProvider(PublicFreeStockProvider):
                 series = [round(prev_close, 2), cur_p] if prev_close > 0 else [cur_p]
             elif series[-1] != cur_p:
                 series.append(cur_p)
+        if len(series) == 1 and prev_close > 0 and round(prev_close, 2) != series[0]:
+            series.insert(0, round(prev_close, 2))
 
         max_pts = 100
         if len(series) > max_pts:
