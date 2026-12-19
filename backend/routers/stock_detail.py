@@ -77,9 +77,10 @@ def stock_kline(
     stock_id: str,
     period: Literal["day", "week", "month", "adj_day", "5m", "15m", "60m"] = Query("day"),
     limit: int = Query(800, ge=1, le=2000),
+    force: bool = Query(False),
     db: Session = Depends(get_db),
 ) -> dict:
-    return get_stock_kline_payload(db, stock_id, period=period, limit=limit)
+    return get_stock_kline_payload(db, stock_id, period=period, limit=limit, force=force)
 
 
 @router.get("/{stock_id}/attention-monitor", response_model=StockAttentionMonitorResponse)

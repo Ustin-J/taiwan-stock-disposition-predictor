@@ -521,25 +521,54 @@ def _fetch_finmind_dataset(
     return []
 
 
+def _compute_target_chip_date(
+    bar_dates: list[date],
+    now_tw: Optional[datetime] = None,
+) -> date:
+    """Determine the latest trading date for which post-close chips should be available."""
+    cur = now_tw or datetime.now(TAIPEI_TZ)
+    today_tw = cur.date()
+    hhmm = cur.hour * 100 + cur.minute
+    valid_bars = sorted(d for d in set(bar_dates) if d <= today_tw)
+
+    if valid_bars:
+        latest = valid_bars[-1]
+        if latest < today_tw:
+            return latest
+        if hhmm >= 1730:
+            return today_tw
+        prior = [d for d in valid_bars if d < today_tw]
+        if prior:
+            return prior[-1]
+
+    probe = today_tw if (today_tw.weekday() < 5 and hhmm >= 1730) else (today_tw - timedelta(days=1))
+    while probe.weekday() >= 5:
+        probe -= timedelta(days=1)
+    return probe
+
+
 def _sync_stock_chips_1y(
     db: Session,
     stock_id: str,
     bar_vol_map: dict[date, int],
+    *,
+    now_tw: Optional[datetime] = None,
+    force: bool = False,
 ) -> None:
-    """Sync ~1 year of individual stock chips via FinMind into stock_daily_chips."""
+    """Sync individual stock chips via FinMind into stock_daily_chips (incremental when history exists)."""
     sid = stock_id.strip()
     now_m = pytime.monotonic()
-    with _CHIPS_SYNC_LOCK:
-        last_ts = _CHIPS_SYNC_CACHE.get(sid)
-        if last_ts is not None and (now_m - last_ts) < _CHIPS_SYNC_COOLDOWN_SEC:
-            return
+    if not force:
+        with _CHIPS_SYNC_LOCK:
+            last_ts = _CHIPS_SYNC_CACHE.get(sid)
+            if last_ts is not None and (now_m - last_ts) < _CHIPS_SYNC_COOLDOWN_SEC:
+                return
 
-    today_tw = datetime.now(TAIPEI_TZ).date()
-    start_dt = today_tw - timedelta(days=365)
-    start_str = start_dt.isoformat()
-    end_str = today_tw.isoformat()
+    cur_now = now_tw or datetime.now(TAIPEI_TZ)
+    today_tw = cur_now.date()
+    hist_start_dt = today_tw - timedelta(days=365)
+    target_chip_date = _compute_target_chip_date(list(bar_vol_map.keys()), now_tw=cur_now)
 
-    # Skip network sync only if DB already has recent >= 150 rows AND institutional/margin populated
     recent_rows = db.execute(
         select(
             StockDailyChips.trade_date,
@@ -547,19 +576,29 @@ def _sync_stock_chips_1y(
             StockDailyChips.margin_balance,
         ).where(
             StockDailyChips.stock_id == sid,
-            StockDailyChips.trade_date >= start_dt,
+            StockDailyChips.trade_date >= hist_start_dt,
         )
     ).all()
-    if (
+    has_full_history = bool(
         recent_rows
-        and max(r[0] for r in recent_rows) >= today_tw - timedelta(days=3)
         and len(recent_rows) >= 150
         and any(r[1] is not None for r in recent_rows[-10:])
         and any(r[2] is not None for r in recent_rows[-10:])
-    ):
+    )
+    max_chip_date = max((r[0] for r in recent_rows), default=None)
+
+    if not force and has_full_history and max_chip_date is not None and max_chip_date >= target_chip_date:
         with _CHIPS_SYNC_LOCK:
             _CHIPS_SYNC_CACHE[sid] = now_m
         return
+
+    start_dt = (
+        max_chip_date - timedelta(days=5)
+        if (has_full_history and max_chip_date is not None)
+        else hist_start_dt
+    )
+    start_str = start_dt.isoformat()
+    end_str = today_tw.isoformat()
 
     datasets = [
         "TaiwanStockInstitutionalInvestorsBuySell",
@@ -749,6 +788,7 @@ def get_stock_kline_payload(
     stock_id: str,
     period: str = "day",
     limit: int = 800,
+    force: bool = False,
 ) -> dict[str, Any]:
     """Return K-line bars, chips (for day/adj_day), attention markers, and disposition periods."""
     sid = stock_id.strip()
@@ -847,7 +887,7 @@ def get_stock_kline_payload(
             except ValueError:
                 pass
         try:
-            _sync_stock_chips_1y(db, sid, bar_vol_map)
+            _sync_stock_chips_1y(db, sid, bar_vol_map, force=force)
         except Exception as exc:
             logger.warning("Stock chips sync failed for %s: %s", sid, exc)
 
