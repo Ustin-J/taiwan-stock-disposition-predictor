@@ -151,6 +151,10 @@ def get_market_intraday() -> dict[str, Any]:
                     raw["points"] = updated_pts
                     if not raw.get("txf_prev_close") and cached_day.get("prev_close"):
                         raw["txf_prev_close"] = cached_day["prev_close"]
+        elif not raw.get("is_market_open"):
+            from backend.services.taifex_backfill import trigger_taifex_backfill_async
+
+            trigger_taifex_backfill_async()
     return raw
 
 

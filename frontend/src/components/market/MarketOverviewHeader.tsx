@@ -53,10 +53,10 @@ function MiniSparkline({
   const padY = 3;
 
   const validPoints = (points || []).filter((v) => Number.isFinite(v) && v > 0);
-  if (validPoints.length < 2) {
+  if (validPoints.length < 3) {
     return (
-      <div className="w-[104px] h-[40px] flex items-center justify-center text-[10px] text-slate-600">
-        —
+      <div className="w-[104px] h-[40px] flex items-center justify-end text-[11px] text-slate-500/80 tracking-tight select-none shrink-0">
+        尚無分時資料
       </div>
     );
   }

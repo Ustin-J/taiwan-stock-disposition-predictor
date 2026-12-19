@@ -1545,16 +1545,16 @@ class YuantaSparkStockProvider(PublicFreeStockProvider):
             q = dict(self._yk_quotes.get(contract_code) or {})
             ticks = dict(self._yk_ticks.get(contract_code) or {})
 
-        # Cold-start / closed-session persistent cache fallback when < 2 live ticks
+        # Cold-start / closed-session persistent cache fallback when < 5 live ticks
         valid_live_cnt = sum(1 for hm in ticks if self._is_valid_session_hm(contract_code, hm))
-        if valid_live_cnt < 2:
+        if valid_live_cnt < 5:
             cached = load_txf_slot(slot)
             if cached and cached.get("points") and (not is_live_session or cached.get("session_date") == session_date):
                 restored: dict[str, dict[str, Any]] = {}
                 for hm, cp in cached["points"].items():
                     if self._is_valid_session_hm(contract_code, hm):
                         restored[hm] = {"time": hm, "price": float(cp), "volume_lots": 0, "pv": 0.0}
-                if len(restored) >= 2:
+                if len(restored) >= 5:
                     for hm, b in ticks.items():
                         if self._is_valid_session_hm(contract_code, hm):
                             restored[hm] = b
@@ -1565,6 +1565,10 @@ class YuantaSparkStockProvider(PublicFreeStockProvider):
                             existing.setdefault(hm, b)
                 if not q.get("prev_close") and cached.get("prev_close"):
                     q["prev_close"] = cached["prev_close"]
+            elif not is_live_session:
+                from backend.services.taifex_backfill import trigger_taifex_backfill_async
+
+                trigger_taifex_backfill_async()
 
         price = q.get("price") or q.get("prev_close")
         if price is None:
@@ -1596,20 +1600,17 @@ class YuantaSparkStockProvider(PublicFreeStockProvider):
             if b.get("time"):
                 persist_pts[str(b["time"])] = val
 
-        if is_live_session and len(persist_pts) >= 2:
+        if is_live_session and len(persist_pts) >= 5:
             save_txf_slot(slot, session_date, contract_code, persist_pts, prev_close=prev_close)
 
         cur_p = self._normalize_txf_price(contract_code, price_f)
-        if cur_p > 0:
-            if not series:
-                series = [round(prev_close, 2), cur_p] if prev_close > 0 else [cur_p]
-            elif series[-1] != cur_p:
-                series.append(cur_p)
-        if len(series) == 1 and prev_close > 0 and round(prev_close, 2) != series[0]:
-            series.insert(0, round(prev_close, 2))
+        if cur_p > 0 and series and series[-1] != cur_p:
+            series.append(cur_p)
 
         max_pts = 100
-        if len(series) > max_pts:
+        if len(series) < 2:
+            sparkline = []
+        elif len(series) > max_pts:
             step = (len(series) - 1) / float(max_pts - 1)
             sparkline = [round(series[int(round(i * step))], 2) for i in range(max_pts)]
             if cur_p > 0:

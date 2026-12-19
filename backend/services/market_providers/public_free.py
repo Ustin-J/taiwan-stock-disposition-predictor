@@ -764,6 +764,26 @@ class PublicFreeMarketProvider(BaseMarketQuoteProvider):
             txf_chg = round(txf_price - txf_prev, 2) if txf_prev else 0.0
             txf_pct = round(txf_chg / txf_prev * 100, 2) if txf_prev else 0.0
 
+        if not txf_series and not market_open:
+            from backend.services.txf_cache import load_txf_slot
+            from backend.services.taifex_backfill import trigger_taifex_backfill_async
+
+            cached_night = load_txf_slot("night")
+            if cached_night and cached_night.get("points"):
+                ordered_hms = sorted(
+                    cached_night["points"].keys(),
+                    key=lambda hm: (0 if hm >= "15:00" else 1, hm),
+                )
+                txf_series = [float(cached_night["points"][hm]) for hm in ordered_hms]
+                if txf_series:
+                    txf_price = txf_series[-1]
+                    if cached_night.get("prev_close"):
+                        txf_prev = float(cached_night["prev_close"])
+                    txf_chg = round(txf_price - txf_prev, 2) if txf_prev else 0.0
+                    txf_pct = round(txf_chg / txf_prev * 100, 2) if txf_prev else 0.0
+            else:
+                trigger_taifex_backfill_async()
+
         result = {
             "data_date": intraday["data_date"],
             "is_market_open": intraday["is_market_open"],
@@ -783,7 +803,7 @@ class PublicFreeMarketProvider(BaseMarketQuoteProvider):
                 "change": txf_chg,
                 "change_pct": txf_pct,
                 "prev_close": round(txf_prev, 2),
-                "sparkline": _downsample(txf_series or taiex_series, 40),
+                "sparkline": _downsample(txf_series, 100),
             },
         }
         with self._lock:

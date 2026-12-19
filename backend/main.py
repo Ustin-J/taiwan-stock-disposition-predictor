@@ -412,6 +412,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     ).start()
 
     try:
+        from backend.services.taifex_backfill import trigger_taifex_backfill_async
+
+        trigger_taifex_backfill_async(force=True)
+    except Exception as exc:
+        logger.debug("Startup TAIFEX backfill trigger skipped: %s", exc)
+
+    try:
         from backend.crawler import scheduler as sched_mod  # type: ignore
 
         start_fn = getattr(sched_mod, "start_scheduler", None) or getattr(

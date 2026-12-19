@@ -68,7 +68,7 @@ def load_txf_slot(slot: str, cache_path: Optional[Path] = None) -> Optional[dict
         if not isinstance(entry, dict):
             return None
         pts = entry.get("points")
-        if not isinstance(pts, dict) or len(pts) < 2:
+        if not isinstance(pts, dict) or len(pts) < 5:
             return None
         return {
             "session_date": entry.get("session_date"),
@@ -100,7 +100,7 @@ def save_txf_slot(
         for k, v in (points or {}).items()
         if k and v is not None and float(v) > 0
     }
-    if len(clean_pts) < 2:
+    if len(clean_pts) < 5:
         return False
 
     now_m = pytime.monotonic()
